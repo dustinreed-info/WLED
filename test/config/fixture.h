@@ -47,10 +47,14 @@ struct WS2812FX {
 bool cctICused=false, gammaCorrectBri=DEFAULT_BRIGHTNESS_GAMMA, gammaCorrectCol=DEFAULT_COLOR_GAMMA;
 float gammaCorrectVal=DEFAULT_GAMMA;
 uint8_t briMultiplier=100, paletteBlend=0;
-struct NeoGammaWLEDMethod {
+struct WLEDGamma {
   inline static float tableGamma=DEFAULT_GAMMA;
   static void calcGammaTable(float value) { tableGamma=value; }
 };
+namespace BusManager {
+  // like the production version outside realtime mode: the table holds the exponent only while color gamma is in use
+  void updateGammaUse(bool = false) { WLEDGamma::calcGammaTable(gammaCorrectCol ? gammaCorrectVal : 1.0f); }
+}
 bool enableESPNow=false;
 std::vector<std::array<char,13>> linked_remotes;
 void readLedConfig(JsonObject);

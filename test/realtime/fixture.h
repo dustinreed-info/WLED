@@ -35,7 +35,7 @@ byte realtimeOverride=0, realtimeMode=0, bri=77, briT=77, briLast=77;
 uint16_t briT16=77<<8; // Q8.8 transition brightness used by realtimeLock()
 bool arlsDisableGammaCorrection=true;
 float gammaCorrectVal=2.2f;
-struct NeoGammaWLEDMethod { static void calcGammaTable(float) {} };
+namespace BusManager { void updateGammaUse(bool = false) {} }
 uint32_t realtimeTimeout=0, realtimeTimeoutMs=2500;
 std::array<byte,4> realtimeIP{};
 void updateInterfaces(byte) {}

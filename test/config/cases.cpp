@@ -70,7 +70,7 @@ int main() {
         gammaCorrectBri=brightness; gammaCorrectCol=color; gammaCorrectVal=exponent;
         applyConfig("{\"id\":{\"name\":\"example\"}}");
         CHECK(gammaCorrectBri==brightness && gammaCorrectCol==color);
-        CHECK(gammaCorrectVal==exponent && NeoGammaWLEDMethod::tableGamma==exponent);
+        CHECK(gammaCorrectVal==exponent && WLEDGamma::tableGamma==(color ? exponent : 1.0f));
       }
     }},
     {"changing the exponent preserves omitted enable flags", [] {
@@ -94,7 +94,7 @@ int main() {
       gammaCorrectBri=true; gammaCorrectCol=true;
       applyConfig("{\"light\":{\"gc\":{\"val\":4.0}}}");
       CHECK(!gammaCorrectBri && !gammaCorrectCol && gammaCorrectVal==1.0f);
-      CHECK(NeoGammaWLEDMethod::tableGamma==1.0f);
+      CHECK(WLEDGamma::tableGamma==1.0f);
     }},
     {"an empty boot configuration retains compiled defaults", [] {
       applyConfig("{}");
