@@ -98,8 +98,10 @@ CctPixel Bus::calculateCCT(uint32_t c, int16_t cctValue) {
   cctResult.ww = (uint8_t)(ww_val < 0 ? 0 : ww_val > 255 ? 255 : ww_val);
   cctResult.cw = (uint8_t)(cw_val < 0 ? 0 : cw_val > 255 ? 255 : cw_val);
 
-  cctResult.ww = (w * cctResult.ww) / 255; //brightness scaling
-  cctResult.cw = (w * cctResult.cw) / 255;
+  // brightness scaling, rounded to nearest: truncating both drops up to one step from each channel, so a dimmed strip
+  // loses light (w = 1 gives ww = cw = 0 for any mixed CCT). Adding 127 rounds a tie down, so ww + cw never exceeds w.
+  cctResult.ww = (w * cctResult.ww + 127) / 255;
+  cctResult.cw = (w * cctResult.cw + 127) / 255;
   return cctResult;
 }
 
