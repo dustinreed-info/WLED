@@ -418,17 +418,46 @@ void giveRealtimeLock() {
 
 #define MAX_REALTIME_FADE_OFF_MS 700U
 #define MAX_REALTIME_FADE_ON_MS  400U
+#define MAX_REALTIME_FADE_IN_MS  300U
+enum class RealtimeFadeDir : uint8_t { None = 0, Out = 1, In = 2 };
+static RealtimeFadeDir realtimeFadeDir = RealtimeFadeDir::None;
 static uint32_t realtimeFadeStart = 0;
 static uint16_t realtimeFadeDur = 0;
-static uint16_t realtimeFadeStartBri16 = 0;
+static uint16_t realtimeFadeFromBri16 = 0;
+static uint16_t realtimeFadeToBri16 = 0;
+static uint16_t realtimeFadeCurrBri16 = 0;
 
 void realtimeLock(uint32_t timeoutMs, byte md)
 {
-  if (realtimeFadeDur > 0) {
-    realtimeFadeDur = 0;
-    if (!arlsForceMaxBri) strip.setBrightness16(briT16);
+  const bool wasInactive = !realtimeMode;
+  if (realtimeFadeDir == RealtimeFadeDir::Out) {
+    // Reverse an in-progress exit fade smoothly back up to live brightness.
+    const uint16_t targetBri16 = arlsForceMaxBri ? (255U << 8) : briT16;
+    if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0 && realtimeFadeCurrBri16 < targetBri16) {
+      realtimeFadeDir = RealtimeFadeDir::In;
+      realtimeFadeStart = millis();
+      realtimeFadeDur = std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_IN_MS);
+      realtimeFadeFromBri16 = realtimeFadeCurrBri16;
+      realtimeFadeToBri16 = targetBri16;
+    } else {
+      realtimeFadeDir = RealtimeFadeDir::None;
+      realtimeFadeDur = 0;
+      if (!arlsForceMaxBri) strip.setBrightness16(briT16);
+    }
   }
-  if (!realtimeMode && !realtimeOverride) {
+  if (wasInactive && !realtimeOverride) {
+    if (!useMainSegmentOnly && transitionDelay > 0) {
+      const uint16_t targetBri16 = arlsForceMaxBri ? (255U << 8) : (briT16 ? briT16 : (uint16_t(briLast) << 8));
+      if (briT16 < targetBri16) {
+        realtimeFadeDir = RealtimeFadeDir::In;
+        realtimeFadeStart = millis();
+        realtimeFadeDur = std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_IN_MS);
+        realtimeFadeFromBri16 = briT16;
+        realtimeFadeToBri16 = targetBri16;
+        realtimeFadeCurrBri16 = briT16;
+        strip.setBrightness16(briT16);
+      }
+    }
     if (useMainSegmentOnly) {
       Segment& mainseg = strip.getMainSegment();
       mainseg.clear(); // clear entire segment (in case sender transmits less pixels)
@@ -442,7 +471,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
       strip.fill(BLACK);
     }
     // if strip is off (bri==0) and not already in RTM
-    if (briT16 == 0) {
+    if (briT16 == 0 && realtimeFadeDir == RealtimeFadeDir::None) {
       strip.setBrightness(briLast, true);
     }
   }
@@ -465,7 +494,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
     BusManager::updateGammaUse();
 
   if (realtimeOverride) return;
-  if (arlsForceMaxBri) strip.setBrightness(255, true);
+  if (arlsForceMaxBri && realtimeFadeDir == RealtimeFadeDir::None) strip.setBrightness(255, true);
   if (briT16 > 0 && md == REALTIME_MODE_GENERIC) strip.show();
 }
 
@@ -474,6 +503,7 @@ void exitRealtime() {
 #ifdef ARDUINO_ARCH_ESP32
     RealtimeBufferGuard rtGuard(10);
 #endif
+    realtimeFadeDir = RealtimeFadeDir::None;
     realtimeFadeDur = 0;
     if (!realtimeMode) return;
     if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
@@ -538,6 +568,21 @@ void handleNotifications()
     notify(notificationSentCallMode,true);
   }
 
+  // Advance smooth wake-in ramp while realtime frames are arriving.
+  if (realtimeFadeDir == RealtimeFadeDir::In && realtimeMode) {
+    const uint32_t elapsed = millis() - realtimeFadeStart;
+    if (elapsed >= realtimeFadeDur || realtimeFadeDur == 0) {
+      realtimeFadeDir = RealtimeFadeDir::None;
+      realtimeFadeDur = 0;
+      realtimeFadeCurrBri16 = realtimeFadeToBri16;
+      strip.setBrightness16(realtimeFadeToBri16);
+    } else {
+      const uint32_t span = (uint32_t)(realtimeFadeToBri16 - realtimeFadeFromBri16);
+      realtimeFadeCurrBri16 = static_cast<uint16_t>(realtimeFadeFromBri16 + ((uint64_t)span * elapsed) / realtimeFadeDur);
+      strip.setBrightness16(realtimeFadeCurrBri16);
+    }
+  }
+
   // show new realtime data once buses are idle, at most every 16 ms unless a DDP frame ended with PUSH (follows target refresh rate, capped at 16 ms)
   if (e131NewData && BusManager::canAllShow() && millis() - strip.getLastShow() >= (e131NewDataPushed ? std::min<uint32_t>(strip.getFrameTime(), 16U) : 16U))
   {
@@ -551,18 +596,24 @@ void handleNotifications()
     if (realtimeTimeout == 0) {
       exitRealtime();
     } else if (int32_t(millis() - realtimeTimeout) > 0) {
-      if (realtimeFadeDur == 0) {
+      if (realtimeFadeDir != RealtimeFadeDir::Out) {
         if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0) {
+          const uint16_t startBri16 = (realtimeFadeDir == RealtimeFadeDir::In)
+            ? realtimeFadeCurrBri16
+            : (arlsForceMaxBri ? (255U << 8) : briT16);
+          realtimeFadeDir = RealtimeFadeDir::Out;
           realtimeFadeDur = (bri > 0)
             ? std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_ON_MS)
             : std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_OFF_MS);
           realtimeFadeStart = millis();
-          realtimeFadeStartBri16 = arlsForceMaxBri ? (255U << 8) : briT16;
+          realtimeFadeFromBri16 = startBri16;
+          realtimeFadeToBri16 = 0;
+          realtimeFadeCurrBri16 = startBri16;
         } else {
           exitRealtime();
         }
       }
-      if (realtimeFadeDur > 0) {
+      if (realtimeFadeDir == RealtimeFadeDir::Out) {
         const uint32_t elapsed = millis() - realtimeFadeStart;
         if (elapsed >= realtimeFadeDur) {
           const bool fadeInTarget = (bri > 0 && transitionDelay > 0);
@@ -576,8 +627,8 @@ void handleNotifications()
           }
         } else if (BusManager::canAllShow() && (millis() - strip.getLastShow() >= 10U)) {
           const uint32_t rem = realtimeFadeDur - elapsed;
-          const uint16_t fadeBri16 = static_cast<uint16_t>(((uint64_t)realtimeFadeStartBri16 * rem) / realtimeFadeDur);
-          strip.setBrightness16(fadeBri16);
+          realtimeFadeCurrBri16 = static_cast<uint16_t>(((uint64_t)realtimeFadeFromBri16 * rem) / realtimeFadeDur);
+          strip.setBrightness16(realtimeFadeCurrBri16);
           strip.show();
         }
       }

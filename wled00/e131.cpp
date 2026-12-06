@@ -15,6 +15,16 @@ static void sendArtnetPollReply(ArtPollReply *reply, IPAddress ipAddress, uint16
 static E131Priority highPriority(3);                              // E1.31 highest priority tracking, init = timeout in seconds
 static byte e131LastSequenceNumber[E131_MAX_UNIVERSE_COUNT];       // to detect packet loss
 static uint16_t pollReplyCount = 0;                                // count number of replies for ArtPoll node report
+static uint32_t ddpPacketsRx = 0;
+static uint32_t ddpDroppedSeq = 0;
+static uint32_t ddpMaxGapMs = 0;
+static uint32_t ddpLastRxMs = 0;
+
+void getDdpStats(uint32_t &rx, uint32_t &dropSeq, uint32_t &maxGapMs) {
+  rx = ddpPacketsRx;
+  dropSeq = ddpDroppedSeq;
+  maxGapMs = ddpMaxGapMs;
+}
 
 /*
  * E1.31 handler
@@ -49,9 +59,9 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     int sn = p->sequenceNum & 0xF; // sequence number is 4 bits, 1-15, 0 means unused
     if (sn) {
       if (lastPushSeq > 5) {
-        if (sn > (lastPushSeq -5) && sn < lastPushSeq) return;
+        if (sn > (lastPushSeq -5) && sn < lastPushSeq) { ddpDroppedSeq++; return; }
       } else {
-        if (sn > (10 + lastPushSeq) || sn < lastPushSeq) return;
+        if (sn > (10 + lastPushSeq) || sn < lastPushSeq) { ddpDroppedSeq++; return; }
       }
     }
   }
@@ -82,7 +92,15 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     // A new stream must not inherit the old sender's sequence or push state.
     ddpSeenPush = false;
     e131LastSequenceNumber[0] = 0;
+    ddpLastRxMs = 0;
   }
+  const uint32_t ddpNowMs = millis();
+  if (ddpLastRxMs != 0) {
+    const uint32_t gapMs = ddpNowMs - ddpLastRxMs;
+    if (gapMs <= realtimeTimeoutMs && gapMs > ddpMaxGapMs) ddpMaxGapMs = gapMs;
+  }
+  ddpLastRxMs = ddpNowMs;
+  ddpPacketsRx++;
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
 
   if (!realtimeOverride) {

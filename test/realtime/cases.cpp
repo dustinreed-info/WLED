@@ -6,7 +6,9 @@ static void reset() {
   Serial.printCalls=0; Serial.printfCalls=0; jsonLockAvailable=true;
   strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; e131SkipOutOfSequence=true;
   realtimeOverride=0; realtimeMode=0; realtimeTimeout=0;
-  realtimeFadeStart=0; realtimeFadeDur=0; realtimeFadeStartBri16=0;
+  realtimeFadeDir=RealtimeFadeDir::None; realtimeFadeStart=0; realtimeFadeDur=0;
+  realtimeFadeFromBri16=0; realtimeFadeToBri16=0; realtimeFadeCurrBri16=0;
+  ddpPacketsRx=0; ddpDroppedSeq=0; ddpMaxGapMs=0; ddpLastRxMs=0;
   bri=77; briT=77; briLast=77; briT16=77<<8; briOld16=77<<8;
   transitionDelay=0; transitionStartTime=0; transitionActive=false; arlsForceMaxBri=false;
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
@@ -610,30 +612,47 @@ int main() {
   cases.push_back({"DDP timeout smoothly fades out to off when transitions are enabled", [] {
     fakeTime=100; bri=0; briT16=0; arlsForceMaxBri=true; transitionDelay=700;
     auto p=packet(0,true,{80,40,20,10}); handleDDPPacket(&p,DDP_HEADER_LEN+4);
-    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeTimeout==2600);
+    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDir==RealtimeFadeDir::In && strip.lastBri16==0);
+    fakeTime=250; checkRealtimeMaintenance(); // halfway through 300ms wake-in bloom
+    CHECK(realtimeFadeDir==RealtimeFadeDir::In && strip.lastBri16>(100U<<8) && strip.lastBri16<(155U<<8));
+    fakeTime=400; checkRealtimeMaintenance(); // bloom finished at full 255
+    CHECK(realtimeFadeDir==RealtimeFadeDir::None && strip.lastBri16==(255U<<8));
     fakeTime=2601; checkRealtimeMaintenance();
-    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDur==700);
-    fakeTime=2951; checkRealtimeMaintenance(); // halfway through 700ms fade
+    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDir==RealtimeFadeDir::Out && realtimeFadeDur==700);
+    fakeTime=2951; checkRealtimeMaintenance(); // halfway through 700ms fade-out
     CHECK(realtimeMode==REALTIME_MODE_DDP && strip.lastBri16>(100U<<8) && strip.lastBri16<(155U<<8));
     fakeTime=3301; checkRealtimeMaintenance(); // fade completes -> exits realtime
-    CHECK(realtimeMode==REALTIME_MODE_INACTIVE && realtimeFadeDur==0 && strip.lastBri16==0);
+    CHECK(realtimeMode==REALTIME_MODE_INACTIVE && realtimeFadeDir==RealtimeFadeDir::None && strip.lastBri16==0);
   }});
-  cases.push_back({"new DDP packet mid-fade cancels exit fade and restores live brightness", [] {
+  cases.push_back({"new DDP packet mid-fade-out reverses cleanly into wake-in bloom", [] {
     fakeTime=100; bri=0; briT16=0; arlsForceMaxBri=true; transitionDelay=700;
     auto p=packet(0,true,{80,40,20,10}); handleDDPPacket(&p,DDP_HEADER_LEN+4);
+    fakeTime=400; checkRealtimeMaintenance(); // finish initial wake-in
     fakeTime=2601; checkRealtimeMaintenance();
     fakeTime=2951; checkRealtimeMaintenance();
-    CHECK(realtimeFadeDur==700 && strip.lastBri16<(155U<<8));
+    CHECK(realtimeFadeDir==RealtimeFadeDir::Out && strip.lastBri16<(155U<<8));
     auto p2=packet(0,true,{90,50,30,15}); handleDDPPacket(&p2,DDP_HEADER_LEN+4);
-    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDur==0 && strip.lastBri16==(255U<<8));
+    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDir==RealtimeFadeDir::In);
+    fakeTime=3251; checkRealtimeMaintenance();
+    CHECK(realtimeFadeDir==RealtimeFadeDir::None && strip.lastBri16==(255U<<8));
   }});
   cases.push_back({"DDP timeout dips to black then fades up into restored WLED brightness", [] {
     fakeTime=100; bri=128; briT16=128<<8; arlsForceMaxBri=true; transitionDelay=700;
     auto p=packet(0,true,{80,40,20,10}); handleDDPPacket(&p,DDP_HEADER_LEN+4);
+    fakeTime=400; checkRealtimeMaintenance();
     fakeTime=2601; checkRealtimeMaintenance();
-    CHECK(realtimeFadeDur==400);
+    CHECK(realtimeFadeDir==RealtimeFadeDir::Out && realtimeFadeDur==400);
     fakeTime=3001; checkRealtimeMaintenance();
     CHECK(realtimeMode==REALTIME_MODE_INACTIVE && transitionActive && briT16==0 && briOld16==0);
+  }});
+  cases.push_back({"DDP link-health telemetry tracks rx, late sequence drops, and max frame gap", [] {
+    fakeTime=100;
+    auto p1=packet(0,true,{11,22,33,44}); p1.sequenceNum=4; handleDDPPacket(&p1,DDP_HEADER_LEN+4);
+    fakeTime=112;
+    auto p2=packet(0,true,{55,66,77,88}); p2.sequenceNum=5; handleDDPPacket(&p2,DDP_HEADER_LEN+4);
+    fakeTime=130;
+    auto late=packet(0,true,{99,99,99,99}); late.sequenceNum=3; handleDDPPacket(&late,DDP_HEADER_LEN+4);
+    CHECK(ddpPacketsRx==2 && ddpDroppedSeq==1 && ddpMaxGapMs==12);
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {

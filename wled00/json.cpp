@@ -792,6 +792,14 @@ void serializeInfo(JsonObject root)
   }
 
   root[F("lip")] = realtimeIP[0] == 0 ? "" : realtimeIP.toString();
+  uint32_t ddpRx = 0, ddpDrop = 0, ddpMaxGap = 0;
+  getDdpStats(ddpRx, ddpDrop, ddpMaxGap);
+  if (ddpRx > 0) {
+    JsonObject ddpInfo = root.createNestedObject(F("ddp"));
+    ddpInfo[F("rx")] = ddpRx;
+    ddpInfo[F("drop")] = ddpDrop;
+    ddpInfo[F("maxgap")] = ddpMaxGap;
+  }
 
   #ifdef WLED_ENABLE_WEBSOCKETS
   root[F("ws")] = ws.count();
