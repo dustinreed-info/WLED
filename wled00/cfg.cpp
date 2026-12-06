@@ -652,7 +652,7 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   CJSON(DMXMode, if_live_dmx["mode"]);
 
   tdd = if_live[F("timeout")] | -1;
-  if (tdd >= 0) realtimeTimeoutMs = tdd * 100;
+  if (tdd > 0 && tdd <= 650) realtimeTimeoutMs = tdd * 100;
 
   #ifdef WLED_ENABLE_DMX_INPUT
     CJSON(dmxInputTransmitPin, if_live_dmx[F("inputRxPin")]);
