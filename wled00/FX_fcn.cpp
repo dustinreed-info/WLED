@@ -1921,24 +1921,29 @@ void WS2812FX::show() {
   size_t diff = showNow - _lastShow;
 
   size_t totalLen = getLengthTotal();
+  const bool renderSegments = (realtimeMode == REALTIME_MODE_INACTIVE || useMainSegmentOnly || realtimeOverride > REALTIME_OVERRIDE_NONE);
   // CCT per-pixel tracking: only needed when multiple active segments have *different* CCT values.
   // When all segments share the same CCT we skip the allocation entirely and set Bus::_cct once
   // before the paint loop — identical to the original per-pixel-change path but without the buffer.
   #ifndef WLED_DISABLE_GLOBAL_PIXELBUFFER
   uint8_t uniformCCT = 127; // neutral 50:50 CCT; used when no buffer is allocated
   if ((hasCCTBus() || correctWB) && !cctFromRgb) {
-    int16_t firstCCT = -1; // -1 = "no active segment seen yet"
-    for (const Segment &seg : _segments) {
-      if (!seg.isActive() || (!seg.on && !seg.isInTransition())) continue;
-      uint8_t segCCT = seg.currentCCT();
-      if (firstCCT < 0) {
-        firstCCT = segCCT;
-        uniformCCT = segCCT;
-      } else if ((uint8_t)firstCCT != segCCT) {
-        // segments have different CCT values — need per-pixel buffer
-        _pixelCCT = static_cast<uint8_t*>(allocate_buffer(totalLen * sizeof(uint8_t), BFRALLOC_PREFER_PSRAM));
-        if (_pixelCCT) memset(_pixelCCT, 127, totalLen); // set neutral (50:50) CCT
-        break;
+    if (!renderSegments) {
+      uniformCCT = getMainSegment().currentCCT();
+    } else {
+      int16_t firstCCT = -1; // -1 = "no active segment seen yet"
+      for (const Segment &seg : _segments) {
+        if (!seg.isActive() || (!seg.on && !seg.isInTransition())) continue;
+        uint8_t segCCT = seg.currentCCT();
+        if (firstCCT < 0) {
+          firstCCT = segCCT;
+          uniformCCT = segCCT;
+        } else if ((uint8_t)firstCCT != segCCT) {
+          // segments have different CCT values — need per-pixel buffer
+          _pixelCCT = static_cast<uint8_t*>(allocate_buffer(totalLen * sizeof(uint8_t), BFRALLOC_PREFER_PSRAM));
+          if (_pixelCCT) memset(_pixelCCT, 127, totalLen); // set neutral (50:50) CCT
+          break;
+        }
       }
     }
   }
@@ -1947,7 +1952,7 @@ void WS2812FX::show() {
   int oldCCT = Bus::getCCT(); // preserve global CCT across per-segment CCT updates
   #endif
 
-  if (realtimeMode == REALTIME_MODE_INACTIVE || useMainSegmentOnly || realtimeOverride > REALTIME_OVERRIDE_NONE) {
+  if (renderSegments) {
     #ifdef WLED_DISABLE_GLOBAL_PIXELBUFFER
     // Direct-to-bus mode: clear bus encode buffers then blend segments directly into them.
     // Per-pixel CCT tracking is not supported; CCT is set per-segment in blendSegment().
