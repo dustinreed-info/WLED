@@ -468,6 +468,8 @@ void exitRealtime() {
     if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
     realtimeTimeout = 0; // cancel realtime mode immediately
     realtimeMode = REALTIME_MODE_INACTIVE; // inform UI immediately
+    e131NewData = false;
+    e131NewDataPushed = false;
     BusManager::updateGammaUse();
     strip.setBrightness(bri, true);
     realtimeIP[0] = 0;
@@ -502,6 +504,18 @@ static inline void flushUdpRx(WiFiUDP &udp) {
 #else
   (void)udp;
 #endif
+}
+
+static inline void showRealtimeFrame() {
+  if (useMainSegmentOnly) {
+    strip.trigger();
+  } else if (BusManager::canAllShow()) {
+    e131NewData = false;
+    strip.show();
+  } else {
+    e131NewDataPushed = true;
+    e131NewData = true;
+  }
 }
 
 void handleNotifications()
@@ -549,8 +563,7 @@ void handleNotifications()
       for (size_t i = 0, id = 0; i < packetSize -2 && id < totalLen; i += 3, id++) {
         setRealtimePixel(id, lbuf[i], lbuf[i+1], lbuf[i+2], 0);
       }
-      if (useMainSegmentOnly) strip.trigger();
-      else                    strip.show();
+      showRealtimeFrame();
       return;
     }
   }
@@ -634,8 +647,7 @@ void handleNotifications()
       }
       if (tpmPacketCount == numPackets) { //reset packet count and show if all packets were received
         tpmPacketCount = 0;
-        if (useMainSegmentOnly) strip.trigger();
-        else                    strip.show();
+        showRealtimeFrame();
       }
       return;
     }
@@ -648,6 +660,8 @@ void handleNotifications()
 
       if (udpIn[1] == 0) {
         realtimeTimeout = 0; // cancel realtime mode immediately
+        e131NewData = false;
+        e131NewDataPushed = false;
         return;
       } else {
         realtimeLock(udpIn[1]*1000 +1, REALTIME_MODE_UDP);
@@ -679,8 +693,7 @@ void handleNotifications()
           setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], udpIn[i+3]);
         }
       }
-      if (useMainSegmentOnly) strip.trigger();
-      else                    strip.show();
+      showRealtimeFrame();
       return;
     }
   }

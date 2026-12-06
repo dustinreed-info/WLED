@@ -597,6 +597,13 @@ int main() {
     checkRealtimeMaintenance();
     CHECK(strip.shows==1 && !e131NewData && strip.shown[0]==RGBW32(44,55,66,0));
   }});
+  cases.push_back({"exitRealtime clears pending deferred realtime frame flags", [] {
+    BusManager::busesReady=false;
+    auto p=packet(0,false,{11,22,33}); handleDDPPacket(&p,DDP_HEADER_LEN+3);
+    CHECK(e131NewData && e131NewDataPushed);
+    exitRealtime();
+    CHECK(!e131NewData && !e131NewDataPushed);
+  }});
   unsigned failures=0;
   for (const auto& entry : cases) {
     reset();
