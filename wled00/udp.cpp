@@ -481,7 +481,8 @@ void handleNotifications()
     notify(notificationSentCallMode,true);
   }
 
-  if (e131NewData && millis() - strip.getLastShow() > 15)
+  // show new realtime data at most every 16 ms unless a DDP frame ended with PUSH, which follows the target refresh rate (never slower than 16 ms)
+  if (e131NewData && millis() - strip.getLastShow() >= (e131NewDataPushed ? std::min<uint32_t>(strip.getFrameTime(), 16U) : 16U))
   {
     e131NewData = false;
     if (useMainSegmentOnly) strip.trigger();

@@ -30,7 +30,7 @@ uint32_t fakeTime=100;
 uint32_t millis() { return fakeTime; }
 void yield() {}
 bool serialCanRX=true, serialCanTX=true, useMainSegmentOnly=false, realtimeRespectLedMaps=true;
-bool e131SkipOutOfSequence=true, arlsForceMaxBri=false, e131NewData=false;
+bool e131SkipOutOfSequence=true, arlsForceMaxBri=false, e131NewData=false, e131NewDataPushed=false;
 byte realtimeOverride=0, realtimeMode=0, bri=77, briT=77, briLast=77;
 uint16_t briT16=77<<8; // Q8.8 transition brightness used by realtimeLock()
 bool arlsDisableGammaCorrection=true;
@@ -72,6 +72,8 @@ struct WS2812FX {
   byte mainSegmentId=0;
   unsigned segmentCount=1;
   unsigned shows=0;
+  uint16_t frameTime=23;
+  uint16_t getFrameTime() const { return frameTime; }
   unsigned getLengthTotal() const { return colors.size(); }
   Segment& getMainSegment() { return main; }
   const Segment& getMainSegment() const { return main; }
