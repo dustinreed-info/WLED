@@ -98,11 +98,16 @@ bool ESPAsyncE131::initMulticast(uint16_t port, uint16_t universe, uint8_t n) {
 /////////////////////////////////////////////////////////
 
 void ESPAsyncE131::parsePacket(AsyncUDPPacket _packet) {
+  const size_t pktLen = _packet.length();
+  e131_packet_t *sbuff = reinterpret_cast<e131_packet_t *>(_packet.data());
+
+  if (_packet.localPort() == DDP_DEFAULT_PORT) { //DDP packet
+    _callback(sbuff, _packet.remoteIP(), P_DDP, pktLen);
+    return;
+  }
+
   bool error = false;
   uint8_t protocol = P_ARTNET;
-  const size_t pktLen = _packet.length();
-
-  e131_packet_t *sbuff = reinterpret_cast<e131_packet_t *>(_packet.data());
 
   // E1.31 packet identifier (ACN_ID = "ASC-E1.17"), need at least 16 bytes to safely read acn_id (offset 4, length 12).
   if (pktLen >= 16) {
@@ -111,10 +116,14 @@ void ESPAsyncE131::parsePacket(AsyncUDPPacket _packet) {
   }
 
   if (protocol == P_ARTNET) {
-    if (memcmp(sbuff->art_id, ESPAsyncE131::ART_ID, sizeof(sbuff->art_id)))
-      error = true; //not ART_ID = "Art-Net"
-    if (sbuff->art_opcode != ARTNET_OPCODE_OPDMX && sbuff->art_opcode != ARTNET_OPCODE_OPPOLL)
-      error = true; //not a DMX or poll packet
+    if (pktLen < 10) { // need up to art_opcode (offset 8, 2 bytes)
+      error = true;
+    } else {
+      if (memcmp(sbuff->art_id, ESPAsyncE131::ART_ID, sizeof(sbuff->art_id)))
+        error = true; //not ART_ID = "Art-Net"
+      if (sbuff->art_opcode != ARTNET_OPCODE_OPDMX && sbuff->art_opcode != ARTNET_OPCODE_OPPOLL)
+        error = true; //not a DMX or poll packet
+    }
   } else { //E1.31 error handling
     if (pktLen < 126) { // need up to property_values[0] at offset 125
       error = true;
@@ -128,11 +137,6 @@ void ESPAsyncE131::parsePacket(AsyncUDPPacket _packet) {
       if (sbuff->property_values[0] != 0)
         error = true;
     }
-  }
-
-  if (error && _packet.localPort() == DDP_DEFAULT_PORT) { //DDP packet
-    error = false;
-    protocol = P_DDP;
   }
 
   if (!error) {
