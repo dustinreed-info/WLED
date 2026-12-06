@@ -513,8 +513,8 @@ void handleNotifications()
     notify(notificationSentCallMode,true);
   }
 
-  // show new realtime data at most every 16 ms unless a DDP frame ended with PUSH, which follows the target refresh rate (never slower than 16 ms)
-  if (e131NewData && millis() - strip.getLastShow() >= (e131NewDataPushed ? std::min<uint32_t>(strip.getFrameTime(), 16U) : 16U))
+  // show new realtime data once buses are idle, at most every 16 ms unless a DDP frame ended with PUSH (follows target refresh rate, capped at 16 ms)
+  if (e131NewData && BusManager::canAllShow() && millis() - strip.getLastShow() >= (e131NewDataPushed ? std::min<uint32_t>(strip.getFrameTime(), 16U) : 16U))
   {
     e131NewData = false;
     if (useMainSegmentOnly) strip.trigger();

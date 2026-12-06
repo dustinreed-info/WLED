@@ -7,7 +7,7 @@ static void reset() {
   strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; e131SkipOutOfSequence=true;
   realtimeOverride=0; realtimeMode=0; realtimeTimeout=0;
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
-  e131NewData=false; e131NewDataPushed=false; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
+  e131NewData=false; e131NewDataPushed=false; BusManager::busesReady=true; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
 }
 static void feed(const std::vector<byte>& bytes) {
   Serial.input.insert(Serial.input.end(),bytes.begin(),bytes.end());
@@ -587,6 +587,15 @@ int main() {
     CHECK(interfaceUpdateCallMode==CALL_MODE_INIT); // already live: no spam per packet
     exitRealtime();
     CHECK(interfaceUpdateCallMode==CALL_MODE_WS_SEND);
+  }});
+  cases.push_back({"DDP show defers while buses are busy and renders the latest coalesced frame", [] {
+    strip.frameTime=2; fakeTime=100; BusManager::busesReady=false;
+    auto p1=packet(0,false,{11,22,33}); handleDDPPacket(&p1,DDP_HEADER_LEN+3);
+    checkRealtimeMaintenance(); CHECK(strip.shows==0 && e131NewData);
+    auto p2=packet(0,false,{44,55,66}); handleDDPPacket(&p2,DDP_HEADER_LEN+3);
+    BusManager::busesReady=true; fakeTime=105;
+    checkRealtimeMaintenance();
+    CHECK(strip.shows==1 && !e131NewData && strip.shown[0]==RGBW32(44,55,66,0));
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {
