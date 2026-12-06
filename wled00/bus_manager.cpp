@@ -106,11 +106,11 @@ CctPixel Bus::calculateCCT(uint32_t c, int16_t cctValue) {
 }
 
 // calculates white channel and CCT values based on given settings
-uint32_t Bus::autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue) const {
+uint32_t Bus::autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue, uint32_t cctRgb) const {
   cctResult = CctPixel{};
   unsigned aWM = _autoWhiteMode;
   if (_gAWM < AW_GLOBAL_DISABLED) aWM = _gAWM;
-  CRGBW cIn = c; // save original color for CCT calculation
+  CRGBW cIn = (cctValue < 0 && cctRgb) ? cctRgb : c; // preserve unscaled sRGB for RGB-derived CCT
   unsigned w = W(c);
   if (aWM != RGBW_MODE_MANUAL_ONLY) {
     unsigned r = R(c); // note: using uint8_t generates larger code
@@ -374,13 +374,14 @@ void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   pix += _skip;
   CctPixel cct{};
   if (c > 0) {
+    const uint32_t cRaw = c; // preserve pre-fade/pre-gamma RGB for cctFromRgb Kelvin approximation
     uint8_t bri = _busPtr->getBusBri();
     bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
     c = color_fade(c, bri, false); // apply software brightness scaling (no op for 16bit types, residual scale if HW current scaling is used)
     c = gamma32(c); // apply gamma correction if (currently) used
     if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); //color correction from CCT
     if (hasWhite()) {
-      c = autoWhiteCalc(c, cct, Bus::_cct);
+      c = autoWhiteCalc(c, cct, Bus::_cct, cRaw);
     }
     if (BusManager::_useABL) {
       // Accumulate brightness-scaled channel values for current estimation.

@@ -228,7 +228,7 @@ class Bus {
 
     uint8_t _busSpeedFactor = 100; // percent, default 100 = default timings
 
-    uint32_t autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue) const;
+    uint32_t autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue, uint32_t cctRgb = 0) const;
 };
 
 
