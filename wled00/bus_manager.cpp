@@ -71,8 +71,9 @@ uint8_t ColorOrderMap::getPixelColorOrder(uint16_t pix, uint8_t defaultColorOrde
 
 // Computes the warm/cold white split using the supplied CCT Value
 CctPixel Bus::calculateCCT(uint32_t c, int16_t cctValue) {
-  unsigned cct = 0; //0 - full warm white, 255 - full cold white
   unsigned w = W(c);
+  if (w == 0) return CctPixel{};
+  unsigned cct = 0; //0 - full warm white, 255 - full cold white
 
   if (cctValue > -1) {                                       // using RGB?
     if (cctValue >= 1900)    cct = (cctValue - 1900) >> 5;   // convert K in relative format
@@ -376,10 +377,10 @@ void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   if (c > 0) {
     const uint32_t cRaw = c; // preserve pre-fade/pre-gamma RGB for cctFromRgb Kelvin approximation
     uint8_t bri = _busPtr->getBusBri();
-    bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
+    if (applyGamma) bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
     c = color_fade(c, bri, false); // apply software brightness scaling (no op for 16bit types, residual scale if HW current scaling is used)
     if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
-    c = gamma32(c); // apply gamma correction if (currently) used
+    if (applyGamma) c = gamma32(c); // apply gamma correction if (currently) used
     if (hasWhite()) {
       c = autoWhiteCalc(c, cct, Bus::_cct, cRaw);
     }
