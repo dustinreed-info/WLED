@@ -344,6 +344,13 @@ void BusDigital::show() {
     _totalBusBri = ((uint32_t)_totalBusBri * _bri16) / (255U << 8); // total applied brightness for use in restoreColorLossy (see applyBriLimit())
   else
     _totalBusBri = _bri16 >> 8; // if not using ABL, total bus brightness is just the bus brightness
+  const uint32_t nowUs = micros();
+  const uint32_t dtUs = nowUs - _lastShowUs;
+  _lastShowUs = nowUs;
+  // Enable 3-bit ordered temporal dithering only for standalone high-FPS (>= ~91 FPS) 8-bit software-dimmed buses.
+  _allowDither = (!realtimeMode && dtUs > 0 && dtUs <= 11000U
+    && !is16bit() && _type != TYPE_TM1814 && _type != TYPE_TM1815 && _type != TYPE_APA102);
+  _ditherPhase = (_ditherPhase + 1U) & 7U;
   _busPtr->show();
 }
 
@@ -376,12 +383,31 @@ void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   CctPixel cct{};
   if (c > 0) {
     const uint32_t cRaw = c; // preserve pre-fade/pre-gamma RGB for cctFromRgb Kelvin approximation
-    uint8_t bri = _busPtr->getBusBri();
-    if (applyGamma) bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
-    c = color_fade(c, bri, false); // apply software brightness scaling (no op for 16bit types, residual scale if HW current scaling is used)
-    if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
-    if (applyGamma) c = gamma32(c); // apply gamma correction if (currently) used
-    if (hasWhite()) {
+    if (_bri16 == 0) {
+      c = 0;
+    } else if (__builtin_expect(_allowDither && _bri16 < (255U << 8), 0)) {
+      static constexpr uint8_t DITHER_THRESH[8] = { 0, 128, 64, 192, 32, 160, 96, 224 };
+      if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
+      if (applyGamma) c = gamma32(c); // apply gamma correction before linear Q8.8 brightness dithering
+      const uint32_t briScale = (uint32_t)_bri16 + (_bri16 >> 8);
+      const uint8_t thresh = DITHER_THRESH[(_ditherPhase + (pix & 7U)) & 7U];
+      uint8_t* ch = reinterpret_cast<uint8_t*>(&c);
+      for (uint_fast8_t i = 0; i < 4; i++) {
+        if (ch[i]) {
+          const uint32_t q8 = ((uint32_t)ch[i] * briScale + 128U) >> 8;
+          uint_fast16_t out = q8 >> 8;
+          if ((q8 & 0xFFU) > thresh && out < 255U) out++;
+          ch[i] = static_cast<uint8_t>(out);
+        }
+      }
+    } else {
+      uint8_t bri = _busPtr->getBusBri();
+      if (applyGamma) bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
+      c = color_fade(c, bri, false); // apply software brightness scaling (no op for 16bit types, residual scale if HW current scaling is used)
+      if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
+      if (applyGamma) c = gamma32(c); // apply gamma correction if (currently) used
+    }
+    if (c > 0 && hasWhite()) {
       c = autoWhiteCalc(c, cct, Bus::_cct, cRaw);
     }
     if (BusManager::_useABL) {

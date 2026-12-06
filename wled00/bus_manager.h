@@ -270,6 +270,9 @@ class BusDigital : public Bus {
     uint8_t  _colorOrder;   // saved color-order byte. Encoder indices are built from it once, at creation.
     uint8_t  _protocolType; // used wire protocol: timing is shared in parallel buses, color channels can differ
     bool     _hasColorOrderMap = false;
+    bool     _allowDither = false;
+    uint8_t  _ditherPhase = 0;
+    uint32_t _lastShowUs = 0;
     uint8_t  _pins[2] = {255, 255};
     uint8_t  _driverType; // BusDriverType: BUSDRV_RMT / BUSDRV_PARHW / BUSDRV_BITBANG
     uint8_t  _milliAmpsPerLed;
