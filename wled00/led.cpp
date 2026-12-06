@@ -218,9 +218,6 @@ void updateInterfaces(uint8_t callMode) {
 
 // handle global transitions, for more details on transitions see Segment::startTransition()
 void handleTransitions() {
-  //handle still pending interface update
-  updateInterfaces(interfaceUpdateCallMode);
-
   // note: the !stateChanged is a workaround: bri is updated async, this code can run before stateUpdated() is called, causing a jump in the fade
   if (transitionActive && strip.getTransition() > 0 && !stateChanged) {
     int progress = millis() - transitionStartTime;
@@ -233,6 +230,7 @@ void handleTransitions() {
       transitionActive = false;
       jsonTransitionOnce = false;
       applyFinalBri();
+      if (!interfaceUpdateCallMode) interfaceUpdateCallMode = CALL_MODE_WS_SEND;
       return;
     }
     // fade global brightness from briOld16 to bri, skip if powering off using spatial transition (avoid fading in parallel)

@@ -162,6 +162,8 @@ void WLED::loop()
   if (stripMillis > maxStripMillis) maxStripMillis = stripMillis;
   #endif
 
+  // send interface updates after strip.service() so info.leds.pwr reflects the rendered frame
+  updateInterfaces(interfaceUpdateCallMode);
   yield();
 #ifdef ESP8266
   MDNS.update();
