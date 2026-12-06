@@ -72,6 +72,7 @@ struct WS2812FX {
   byte mainSegmentId=0;
   unsigned segmentCount=1;
   unsigned shows=0;
+  uint32_t lastShow=0;
   uint16_t frameTime=23;
   uint16_t getFrameTime() const { return frameTime; }
   unsigned getLengthTotal() const { return colors.size(); }
@@ -87,8 +88,8 @@ struct WS2812FX {
   void setBrightness(uint8_t, bool) {}
   void trigger() {}
   void setRealtimePixelColor(unsigned i, uint32_t c);
-  void show() { shown=useMainSegmentOnly ? main.colors : colors; shows++; }
-  uint32_t getLastShow() const { return shows; }
+  void show() { shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
+  uint32_t getLastShow() const { return lastShow; }
   uint32_t getPixelColor(unsigned n) const;
   uint32_t getPixelColorNoMap(unsigned n) const;
   uint32_t getRealtimePixelColor(unsigned n) const;

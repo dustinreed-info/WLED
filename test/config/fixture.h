@@ -25,6 +25,7 @@ static size_t testStrlcpy(char* dest, const char* src, size_t size) {
   return length;
 }
 #define strlcpy testStrlcpy
+static void trimString(char*) {}
 
 struct Bus {
   inline static uint8_t _gAWM=AW_GLOBAL_DISABLED;

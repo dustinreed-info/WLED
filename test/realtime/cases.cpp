@@ -7,7 +7,7 @@ static void reset() {
   strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; e131SkipOutOfSequence=true;
   realtimeOverride=0; realtimeMode=0; realtimeTimeout=0;
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
-  e131NewData=false; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
+  e131NewData=false; e131NewDataPushed=false; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
 }
 static void feed(const std::vector<byte>& bytes) {
   Serial.input.insert(Serial.input.end(),bytes.begin(),bytes.end());
@@ -560,6 +560,24 @@ int main() {
   cases.push_back({"TPM2 readback saturates white addition instead of wrapping RGB", [] {
     strip.colors[0]=RGBW32(240,100,0,128); sendBytes();
     CHECK(Serial.output[4]==255 && Serial.output[5]==228 && Serial.output[6]==128);
+  }});
+  cases.push_back({"DDP PUSH frames follow target refresh rate below 16 ms", [] {
+    strip.frameTime=11; fakeTime=100;
+    auto p=packet(0,false,{11,22,33}); handleDDPPacket(&p,DDP_HEADER_LEN+3);
+    checkRealtimeMaintenance(); CHECK(strip.shows==1 && strip.lastShow==100);
+    auto p2=packet(0,false,{44,55,66}); handleDDPPacket(&p2,DDP_HEADER_LEN+3);
+    fakeTime=110; checkRealtimeMaintenance(); CHECK(strip.shows==1);
+    fakeTime=111; checkRealtimeMaintenance(); CHECK(strip.shows==2 && strip.shown[0]==RGBW32(44,55,66,0));
+  }});
+  cases.push_back({"non-PUSH DDP frames keep the 16 ms show cap", [] {
+    strip.frameTime=5; fakeTime=100;
+    auto p=packet(0,false,{11,22,33}); p.flags&=~DDP_FLAGS_PUSH;
+    handleDDPPacket(&p,DDP_HEADER_LEN+3);
+    checkRealtimeMaintenance(); CHECK(strip.shows==1 && strip.lastShow==100);
+    auto p2=packet(0,false,{44,55,66}); p2.flags&=~DDP_FLAGS_PUSH;
+    handleDDPPacket(&p2,DDP_HEADER_LEN+3);
+    fakeTime=115; checkRealtimeMaintenance(); CHECK(strip.shows==1);
+    fakeTime=116; checkRealtimeMaintenance(); CHECK(strip.shows==2 && strip.shown[0]==RGBW32(44,55,66,0));
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {
