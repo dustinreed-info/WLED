@@ -305,6 +305,15 @@ void notify(byte callMode, bool followUp=false);
 uint8_t realtimeBroadcast(uint8_t type, IPAddress client, uint16_t length, const uint8_t* buffer, uint8_t bri=255, bool isRGBW=false);
 void realtimeLock(uint32_t timeoutMs, byte md = REALTIME_MODE_GENERIC);
 void exitRealtime();
+#ifdef ARDUINO_ARCH_ESP32
+bool takeRealtimeLock(uint32_t timeoutMs = 5);
+void giveRealtimeLock();
+struct RealtimeBufferGuard {
+  bool locked;
+  explicit RealtimeBufferGuard(uint32_t timeoutMs = 5) : locked(takeRealtimeLock(timeoutMs)) {}
+  ~RealtimeBufferGuard() { if (locked) giveRealtimeLock(); }
+};
+#endif
 void handleNotifications();
 void setRealtimePixel(uint32_t i, byte r, byte g, byte b, byte w);
 uint32_t getRealtimePixel(uint32_t i);

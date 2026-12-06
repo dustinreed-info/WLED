@@ -73,6 +73,11 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     return;
   }
 
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard rtGuard(5);
+  if (!rtGuard.locked) return;
+#endif
+
   if (realtimeMode != REALTIME_MODE_DDP) {
     // A new stream must not inherit the old sender's sequence or push state.
     ddpSeenPush = false;

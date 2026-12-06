@@ -1415,6 +1415,9 @@ void WS2812FX::finalizeInit() {
 
 // update global _pixels[] buffer to match getLengthTotal() note: if allocation fails, WLED will not render anything
 void WS2812FX::updatePixelBuffer() {
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard rtGuard(20);
+#endif
   p_free(_pixels); // using realloc on large buffers can cause additional fragmentation instead of reducing it
   _pixels = nullptr;
   #ifdef WLED_DISABLE_GLOBAL_PIXELBUFFER
@@ -1974,6 +1977,9 @@ void WS2812FX::show() {
   if (cctFromRgb) BusManager::setSegmentCCT(-1);
   else if (!_pixelCCT) BusManager::setSegmentCCT(uniformCCT, correctWB); // uniform CCT: set once before loop
 
+#ifdef ARDUINO_ARCH_ESP32
+  const bool realtimeLocked = (realtimeMode != REALTIME_MODE_INACTIVE) && takeRealtimeLock(5);
+#endif
   for (size_t i = 0; i < totalLen; i++) {
     // when correctWB is true setSegmentCCT() will convert CCT into K with which we can then
     // correct/adjust RGB value according to desired CCT value, it will still affect actual WW/CW ratio
@@ -1983,6 +1989,9 @@ void WS2812FX::show() {
     uint32_t c = _pixels[i]; // need a copy, do not modify _pixels directly (no byte access allowed on ESP32)
     BusManager::setPixelColor(getMappedPixelIndex(i), c);
   }
+#ifdef ARDUINO_ARCH_ESP32
+  if (realtimeLocked) giveRealtimeLock();
+#endif
   Bus::setCCT(oldCCT);  // restore old CCT for ABL adjustments
 
   p_free(_pixelCCT);

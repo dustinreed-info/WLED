@@ -406,6 +406,16 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
 }
 
 // realtimeLock() is called from UDP notifications, JSON API or serial Ada
+#ifdef ARDUINO_ARCH_ESP32
+static SemaphoreHandle_t realtimeMutex = xSemaphoreCreateRecursiveMutex();
+bool takeRealtimeLock(uint32_t timeoutMs) {
+  return !realtimeMutex || xSemaphoreTakeRecursive(realtimeMutex, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
+}
+void giveRealtimeLock() {
+  if (realtimeMutex) xSemaphoreGiveRecursive(realtimeMutex);
+}
+#endif
+
 void realtimeLock(uint32_t timeoutMs, byte md)
 {
   if (!realtimeMode && !realtimeOverride) {
@@ -437,7 +447,11 @@ void realtimeLock(uint32_t timeoutMs, byte md)
     }
   }
   realtimeMode = md;
-  BusManager::updateGammaUse();
+  // AsyncUDP runs outside the main loop task; WS2812FX::show() updates gamma on the main loop task before rendering.
+#ifdef ARDUINO_ARCH_ESP32
+  if (md != REALTIME_MODE_DDP && md != REALTIME_MODE_E131 && md != REALTIME_MODE_ARTNET)
+#endif
+    BusManager::updateGammaUse();
 
   if (realtimeOverride) return;
   if (arlsForceMaxBri) strip.setBrightness(255, true);
@@ -445,13 +459,18 @@ void realtimeLock(uint32_t timeoutMs, byte md)
 }
 
 void exitRealtime() {
-  if (!realtimeMode) return;
-  if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
-  realtimeTimeout = 0; // cancel realtime mode immediately
-  realtimeMode = REALTIME_MODE_INACTIVE; // inform UI immediately
-  BusManager::updateGammaUse();
-  strip.setBrightness(bri, true);
-  realtimeIP[0] = 0;
+  {
+#ifdef ARDUINO_ARCH_ESP32
+    RealtimeBufferGuard rtGuard(10);
+#endif
+    if (!realtimeMode) return;
+    if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
+    realtimeTimeout = 0; // cancel realtime mode immediately
+    realtimeMode = REALTIME_MODE_INACTIVE; // inform UI immediately
+    BusManager::updateGammaUse();
+    strip.setBrightness(bri, true);
+    realtimeIP[0] = 0;
+  }
   if (useMainSegmentOnly) { // unfreeze live segment again
     strip.getMainSegment().freeze = false;
     strip.trigger();
