@@ -416,8 +416,18 @@ void giveRealtimeLock() {
 }
 #endif
 
+#define MAX_REALTIME_FADE_OFF_MS 700U
+#define MAX_REALTIME_FADE_ON_MS  400U
+static uint32_t realtimeFadeStart = 0;
+static uint16_t realtimeFadeDur = 0;
+static uint16_t realtimeFadeStartBri16 = 0;
+
 void realtimeLock(uint32_t timeoutMs, byte md)
 {
+  if (realtimeFadeDur > 0) {
+    realtimeFadeDur = 0;
+    if (!arlsForceMaxBri) strip.setBrightness16(briT16);
+  }
   if (!realtimeMode && !realtimeOverride) {
     if (useMainSegmentOnly) {
       Segment& mainseg = strip.getMainSegment();
@@ -464,6 +474,7 @@ void exitRealtime() {
 #ifdef ARDUINO_ARCH_ESP32
     RealtimeBufferGuard rtGuard(10);
 #endif
+    realtimeFadeDur = 0;
     if (!realtimeMode) return;
     if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
     realtimeTimeout = 0; // cancel realtime mode immediately
@@ -536,7 +547,42 @@ void handleNotifications()
   }
 
   // Compare finite deadlines across millis() rollover; 0 cancels immediately.
-  if (realtimeMode && realtimeTimeout != UINT32_MAX && (realtimeTimeout == 0 || int32_t(millis() - realtimeTimeout) > 0)) exitRealtime();
+  if (realtimeMode && realtimeTimeout != UINT32_MAX) {
+    if (realtimeTimeout == 0) {
+      exitRealtime();
+    } else if (int32_t(millis() - realtimeTimeout) > 0) {
+      if (realtimeFadeDur == 0) {
+        if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0) {
+          realtimeFadeDur = (bri > 0)
+            ? std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_ON_MS)
+            : std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_OFF_MS);
+          realtimeFadeStart = millis();
+          realtimeFadeStartBri16 = arlsForceMaxBri ? (255U << 8) : briT16;
+        } else {
+          exitRealtime();
+        }
+      }
+      if (realtimeFadeDur > 0) {
+        const uint32_t elapsed = millis() - realtimeFadeStart;
+        if (elapsed >= realtimeFadeDur) {
+          const bool fadeInTarget = (bri > 0 && transitionDelay > 0);
+          exitRealtime();
+          if (fadeInTarget) {
+            briOld16 = 0;
+            briT16 = 0;
+            strip.setBrightness16(0);
+            transitionStartTime = millis();
+            transitionActive = true;
+          }
+        } else if (BusManager::canAllShow() && (millis() - strip.getLastShow() >= 10U)) {
+          const uint32_t rem = realtimeFadeDur - elapsed;
+          const uint16_t fadeBri16 = static_cast<uint16_t>(((uint64_t)realtimeFadeStartBri16 * rem) / realtimeFadeDur);
+          strip.setBrightness16(fadeBri16);
+          strip.show();
+        }
+      }
+    }
+  }
 
   //receive UDP notifications
   if (!udpConnected) return;

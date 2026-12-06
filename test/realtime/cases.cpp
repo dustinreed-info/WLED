@@ -6,6 +6,9 @@ static void reset() {
   Serial.printCalls=0; Serial.printfCalls=0; jsonLockAvailable=true;
   strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; e131SkipOutOfSequence=true;
   realtimeOverride=0; realtimeMode=0; realtimeTimeout=0;
+  realtimeFadeStart=0; realtimeFadeDur=0; realtimeFadeStartBri16=0;
+  bri=77; briT=77; briLast=77; briT16=77<<8; briOld16=77<<8;
+  transitionDelay=0; transitionStartTime=0; transitionActive=false; arlsForceMaxBri=false;
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
   e131NewData=false; e131NewDataPushed=false; BusManager::busesReady=true; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
 }
@@ -603,6 +606,34 @@ int main() {
     CHECK(e131NewData && e131NewDataPushed);
     exitRealtime();
     CHECK(!e131NewData && !e131NewDataPushed);
+  }});
+  cases.push_back({"DDP timeout smoothly fades out to off when transitions are enabled", [] {
+    fakeTime=100; bri=0; briT16=0; arlsForceMaxBri=true; transitionDelay=700;
+    auto p=packet(0,true,{80,40,20,10}); handleDDPPacket(&p,DDP_HEADER_LEN+4);
+    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeTimeout==2600);
+    fakeTime=2601; checkRealtimeMaintenance();
+    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDur==700);
+    fakeTime=2951; checkRealtimeMaintenance(); // halfway through 700ms fade
+    CHECK(realtimeMode==REALTIME_MODE_DDP && strip.lastBri16>(100U<<8) && strip.lastBri16<(155U<<8));
+    fakeTime=3301; checkRealtimeMaintenance(); // fade completes -> exits realtime
+    CHECK(realtimeMode==REALTIME_MODE_INACTIVE && realtimeFadeDur==0 && strip.lastBri16==0);
+  }});
+  cases.push_back({"new DDP packet mid-fade cancels exit fade and restores live brightness", [] {
+    fakeTime=100; bri=0; briT16=0; arlsForceMaxBri=true; transitionDelay=700;
+    auto p=packet(0,true,{80,40,20,10}); handleDDPPacket(&p,DDP_HEADER_LEN+4);
+    fakeTime=2601; checkRealtimeMaintenance();
+    fakeTime=2951; checkRealtimeMaintenance();
+    CHECK(realtimeFadeDur==700 && strip.lastBri16<(155U<<8));
+    auto p2=packet(0,true,{90,50,30,15}); handleDDPPacket(&p2,DDP_HEADER_LEN+4);
+    CHECK(realtimeMode==REALTIME_MODE_DDP && realtimeFadeDur==0 && strip.lastBri16==(255U<<8));
+  }});
+  cases.push_back({"DDP timeout dips to black then fades up into restored WLED brightness", [] {
+    fakeTime=100; bri=128; briT16=128<<8; arlsForceMaxBri=true; transitionDelay=700;
+    auto p=packet(0,true,{80,40,20,10}); handleDDPPacket(&p,DDP_HEADER_LEN+4);
+    fakeTime=2601; checkRealtimeMaintenance();
+    CHECK(realtimeFadeDur==400);
+    fakeTime=3001; checkRealtimeMaintenance();
+    CHECK(realtimeMode==REALTIME_MODE_INACTIVE && transitionActive && briT16==0 && briOld16==0);
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {

@@ -32,7 +32,10 @@ void yield() {}
 bool serialCanRX=true, serialCanTX=true, useMainSegmentOnly=false, realtimeRespectLedMaps=true;
 bool e131SkipOutOfSequence=true, arlsForceMaxBri=false, e131NewData=false, e131NewDataPushed=false;
 byte realtimeOverride=0, realtimeMode=0, bri=77, briT=77, briLast=77;
-uint16_t briT16=77<<8; // Q8.8 transition brightness used by realtimeLock()
+uint16_t briT16=77<<8, briOld16=77<<8; // Q8.8 transition brightness used by realtimeLock()
+uint16_t transitionDelay=0;
+uint32_t transitionStartTime=0;
+bool transitionActive=false;
 bool arlsDisableGammaCorrection=true;
 float gammaCorrectVal=2.2f;
 namespace BusManager {
@@ -90,7 +93,9 @@ struct WS2812FX {
   void resizePixels(size_t count) { colors.resize(count); shown.resize(count); _pixels=colors.data(); }
   void setPixelColor(unsigned n, uint32_t c) const;
   uint16_t getMappedPixelIndex(uint16_t index) const;
-  void setBrightness(uint8_t, bool) {}
+  uint16_t lastBri16=0;
+  void setBrightness(uint8_t b, bool) { lastBri16=uint16_t(b)<<8; }
+  void setBrightness16(uint16_t b) { lastBri16=b; }
   void trigger() {}
   void setRealtimePixelColor(unsigned i, uint32_t c);
   void show() { shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
