@@ -223,6 +223,7 @@ static bool sendLiveLedsWs(uint32_t wsClient)
   }
 #endif
 
+  const bool lit = strip.getBrightness16() > 0;
   for (size_t i = 0; pos < bufSize -2; i += n)
   {
 #ifndef WLED_DISABLE_2D
@@ -233,9 +234,9 @@ static bool sendLiveLedsWs(uint32_t wsClient)
     uint8_t g = G(c);
     uint8_t b = B(c);
     uint8_t w = W(c);
-    buffer[pos++] = bri ? qadd8(w, r) : 0; //R, add white channel to RGB channels as a simple RGBW -> RGB map
-    buffer[pos++] = bri ? qadd8(w, g) : 0; //G
-    buffer[pos++] = bri ? qadd8(w, b) : 0; //B
+    buffer[pos++] = lit ? qadd8(w, r) : 0; //R, add white channel to RGB channels as a simple RGBW -> RGB map
+    buffer[pos++] = lit ? qadd8(w, g) : 0; //G
+    buffer[pos++] = lit ? qadd8(w, b) : 0; //B
   }
 
   wsc->binary(std::move(wsBuf));
