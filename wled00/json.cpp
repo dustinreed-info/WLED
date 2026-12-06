@@ -455,6 +455,10 @@ bool deserializeState(JsonObject root, byte callMode, byte presetId)
       strip.setTransition(0);
       realtimeLock(65000);
     } else {
+      if (bri == 0 && root[F("tt")].isNull() && root[F("transition")].isNull()) {
+        jsonTransitionOnce = true;
+        strip.setTransition(0);
+      }
       exitRealtime();
     }
   }

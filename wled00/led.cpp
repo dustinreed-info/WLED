@@ -65,7 +65,7 @@ uint16_t scaledBri16(uint16_t in)
 
 //applies global temporary brightness (briT16) to strip
 void applyBri() {
-  if (realtimeOverride || !(realtimeMode && arlsForceMaxBri))
+  if (briT16 == 0 || realtimeOverride || !(realtimeMode && arlsForceMaxBri))
     strip.setBrightness16(briT16);
 }
 

@@ -1992,6 +1992,7 @@ void WS2812FX::show() {
   #endif
 
   // pass the pixels on to the buses and start sending them out
+  if (!_suspend) _triggered = false;
   BusManager::show();
 
   if (diff > 0) { // skip calculation if no time has passed
