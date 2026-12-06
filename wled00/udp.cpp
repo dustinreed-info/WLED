@@ -492,6 +492,18 @@ static void sendTPM2Ack() {
 }
 
 
+static inline void flushUdpRx(WiFiUDP &udp) {
+#ifdef ARDUINO_ARCH_ESP32
+  #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+  udp.clear();
+  #else
+  udp.flush();
+  #endif
+#else
+  (void)udp;
+#endif
+}
+
 void handleNotifications()
 {
   IPAddress localIP;
@@ -526,8 +538,7 @@ void handleNotifications()
   if (!packetSize && udpRgbConnected) {
     packetSize = rgbUdp.parsePacket();
     if (packetSize) {
-      if (!receiveDirect) return;
-      if (packetSize > UDP_IN_MAXSIZE || packetSize < 3) return;  // packetSize must not exceed buffersize (UDP_IN_MAXSIZE)
+      if (!receiveDirect || packetSize > UDP_IN_MAXSIZE || packetSize < 3) { flushUdpRx(rgbUdp); return; }  // packetSize must not exceed buffersize (UDP_IN_MAXSIZE)
       realtimeIP = rgbUdp.remoteIP();
       DEBUG_PRINTLN(rgbUdp.remoteIP());
       uint8_t lbuf[packetSize];
@@ -546,8 +557,9 @@ void handleNotifications()
 
   localIP = WLEDNetwork.localIP();
   //notifier and UDP realtime
-  if (!packetSize || packetSize > UDP_IN_MAXSIZE) return;
-  if (!isSupp && notifierUdp.remoteIP() == localIP) return; //don't process broadcasts we send ourselves
+  if (!packetSize) return;
+  if (packetSize > UDP_IN_MAXSIZE) { flushUdpRx(isSupp ? notifier2Udp : notifierUdp); return; }
+  if (!isSupp && notifierUdp.remoteIP() == localIP) { flushUdpRx(notifierUdp); return; } //don't process broadcasts we send ourselves
 
   uint8_t udpIn[packetSize +1];
   unsigned len;
