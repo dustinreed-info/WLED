@@ -378,8 +378,8 @@ void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
     uint8_t bri = _busPtr->getBusBri();
     bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
     c = color_fade(c, bri, false); // apply software brightness scaling (no op for 16bit types, residual scale if HW current scaling is used)
+    if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
     c = gamma32(c); // apply gamma correction if (currently) used
-    if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); //color correction from CCT
     if (hasWhite()) {
       c = autoWhiteCalc(c, cct, Bus::_cct, cRaw);
     }
