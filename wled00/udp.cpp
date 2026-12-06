@@ -446,6 +446,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
       if (realtimeTimeout == 0 || realtimeTimeout == UINT32_MAX) realtimeTimeout = 1;
     }
   }
+  if (!realtimeMode && !interfaceUpdateCallMode) interfaceUpdateCallMode = CALL_MODE_WS_SEND;
   realtimeMode = md;
   // AsyncUDP runs outside the main loop task; WS2812FX::show() updates gamma on the main loop task before rendering.
 #ifdef ARDUINO_ARCH_ESP32
@@ -477,7 +478,7 @@ void exitRealtime() {
   } else {
     strip.show(); // possible fix for #3589
   }
-  updateInterfaces(CALL_MODE_WS_SEND);
+  if (!interfaceUpdateCallMode) interfaceUpdateCallMode = CALL_MODE_WS_SEND;
 }
 
 

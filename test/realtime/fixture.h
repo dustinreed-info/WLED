@@ -38,6 +38,7 @@ float gammaCorrectVal=2.2f;
 namespace BusManager { void updateGammaUse(bool = false) {} }
 uint32_t realtimeTimeout=0, realtimeTimeoutMs=2500;
 std::array<byte,4> realtimeIP{};
+byte interfaceUpdateCallMode=CALL_MODE_INIT;
 void updateInterfaces(byte) {}
 int arlsOffset=0;
 uint16_t DMXAddress=1;

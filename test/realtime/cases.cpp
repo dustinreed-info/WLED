@@ -7,7 +7,7 @@ static void reset() {
   strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; e131SkipOutOfSequence=true;
   realtimeOverride=0; realtimeMode=0; realtimeTimeout=0;
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
-  e131NewData=false; e131NewDataPushed=false; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
+  e131NewData=false; e131NewDataPushed=false; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
 }
 static void feed(const std::vector<byte>& bytes) {
   Serial.input.insert(Serial.input.end(),bytes.begin(),bytes.end());
@@ -578,6 +578,15 @@ int main() {
     handleDDPPacket(&p2,DDP_HEADER_LEN+3);
     fakeTime=115; checkRealtimeMaintenance(); CHECK(strip.shows==1);
     fakeTime=116; checkRealtimeMaintenance(); CHECK(strip.shows==2 && strip.shown[0]==RGBW32(44,55,66,0));
+  }});
+  cases.push_back({"entering and exiting realtime schedule a WebSocket update", [] {
+    auto p=packet(0,false,{11,22,33}); handleDDPPacket(&p,DDP_HEADER_LEN+3);
+    CHECK(interfaceUpdateCallMode==CALL_MODE_WS_SEND);
+    interfaceUpdateCallMode=CALL_MODE_INIT;
+    handleDDPPacket(&p,DDP_HEADER_LEN+3);
+    CHECK(interfaceUpdateCallMode==CALL_MODE_INIT); // already live: no spam per packet
+    exitRealtime();
+    CHECK(interfaceUpdateCallMode==CALL_MODE_WS_SEND);
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {
