@@ -4,15 +4,17 @@ static void reset() {
   failSerialAllocation=false; serialAllocations=0; serialFrees=0; lastSerialAllocationSize=0; errorFlag=0;
   serialCanRX=true; serialCanTX=true; Serial.connected=true;
   Serial.printCalls=0; Serial.printfCalls=0; jsonLockAvailable=true;
-  strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; e131SkipOutOfSequence=true;
+  strip.clearRealtimeRgb16();
+  strip=Strip{}; Serial.input.clear(); Serial.output.clear(); realtimeRespectLedMaps=true; realtimeHasWhite=false; e131SkipOutOfSequence=true;
   realtimeOverride=0; realtimeMode=0; realtimeTimeout=0;
   realtimeFadeDir=RealtimeFadeDir::None; realtimeFadeStart=0; realtimeFadeDur=0;
   realtimeFadeFromBri16=0; realtimeFadeToBri16=0; realtimeFadeCurrBri16=0;
+  lastRealtimePacketShowMs=0;
   ddpPacketsRx=0; ddpDroppedSeq=0; ddpMaxGapMs=0; ddpLastRxMs=0;
   bri=77; briT=77; briLast=77; briT16=77<<8; briOld16=77<<8;
   transitionDelay=0; transitionStartTime=0; transitionActive=false; arlsForceMaxBri=false;
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
-  e131NewData=false; e131NewDataPushed=false; BusManager::busesReady=true; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
+  e131NewData=false; e131NewDataPushed=false; BusManager::busesReady=true; BusManager::ditherRefreshNeeded=false; BusManager::lastDitherSubLsb=false; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
 }
 static void feed(const std::vector<byte>& bytes) {
   Serial.input.insert(Serial.input.end(),bytes.begin(),bytes.end());
@@ -653,6 +655,55 @@ int main() {
     fakeTime=130;
     auto late=packet(0,true,{99,99,99,99}); late.sequenceNum=3; handleDDPPacket(&late,DDP_HEADER_LEN+4);
     CHECK(ddpPacketsRx==2 && ddpDroppedSeq==1 && ddpMaxGapMs==12);
+  }});
+  cases.push_back({"DDP tracks realtimeHasWhite across RGBW, RGB, and exitRealtime", [] {
+    auto pw=packet(0,true,{11,22,33,44}); handleDDPPacket(&pw,DDP_HEADER_LEN+4);
+    CHECK(realtimeHasWhite);
+    auto p3=packet(0,false,{11,22,33}); handleDDPPacket(&p3,DDP_HEADER_LEN+3);
+    CHECK(!realtimeHasWhite);
+    handleDDPPacket(&pw,DDP_HEADER_LEN+4); CHECK(realtimeHasWhite);
+    exitRealtime(); CHECK(!realtimeHasWhite);
+  }});
+  cases.push_back({"DDP 16-bit RGB48 preserves Q8.8 sub-LSB values and cleans up on 8-bit switch or exit", [] {
+    e131_packet_t p;
+    p.flags|=DDP_FLAGS_PUSH; p.dataType=0x0C; p.channelOffset=htonl(0); p.dataLen=htons(6);
+    // R=0x0180 (384 -> ~1.50 LSB = 382 in Q8.8), G=0xFFFF (65280), B=0x0080 (128 -> ~0.50 LSB = 128 in Q8.8)
+    const byte payload[6]={0x01,0x80,0xFF,0xFF,0x00,0x80};
+    std::copy(payload,payload+6,p.data);
+    handleDDPPacket(&p,DDP_HEADER_LEN+6);
+    CHECK(!realtimeHasWhite && strip.hasRealtimeRgb16());
+    CHECK(strip._realtimeRgb16[0]==383 && strip._realtimeRgb16[1]==65280 && strip._realtimeRgb16[2]==128);
+    CHECK(strip.colors[0]==RGBW32(1,255,1,0));
+    auto p8=packet(0,false,{10,20,30}); handleDDPPacket(&p8,DDP_HEADER_LEN+3);
+    CHECK(!strip.hasRealtimeRgb16() && strip.colors[0]==RGBW32(10,20,30,0));
+    handleDDPPacket(&p,DDP_HEADER_LEN+6); CHECK(strip.hasRealtimeRgb16());
+    exitRealtime(); CHECK(!strip.hasRealtimeRgb16());
+  }});
+  cases.push_back({"realtime dither refresh re-presents at 8ms without delaying DDP PUSH or extending timeout", [] {
+    strip.frameTime=11; fakeTime=100; BusManager::ditherRefreshNeeded=true;
+    auto p1=packet(0,false,{11,22,33}); handleDDPPacket(&p1,DDP_HEADER_LEN+3);
+    const uint32_t expectedTimeout=realtimeTimeout;
+    checkRealtimeMaintenance(); CHECK(strip.shows==1 && strip.lastShow==100);
+    fakeTime=107; checkRealtimeMaintenance(); CHECK(strip.shows==1); // < 8ms: wait
+    fakeTime=108; checkRealtimeMaintenance(); CHECK(strip.shows==2 && strip.lastShow==108 && realtimeTimeout==expectedTimeout);
+    // Arriving DDP PUSH at t=111 (11ms after packet show at t=100, only 3ms after dither refresh at t=108) must NOT be delayed!
+    auto p2=packet(0,false,{44,55,66}); handleDDPPacket(&p2,DDP_HEADER_LEN+3);
+    fakeTime=111; checkRealtimeMaintenance();
+    CHECK(strip.shows==3 && strip.shown[0]==RGBW32(44,55,66,0));
+  }});
+  cases.push_back({"timeout fade-out and resume work smoothly when WLED is off and arlsForceMaxBri is false", [] {
+    fakeTime=100; bri=0; briT16=0; briLast=180; arlsForceMaxBri=false; transitionDelay=700;
+    auto p=packet(0,false,{80,40,20}); handleDDPPacket(&p,DDP_HEADER_LEN+3);
+    fakeTime=400; checkRealtimeMaintenance(); // bloom finished at briLast=180
+    CHECK(realtimeFadeDir==RealtimeFadeDir::None && strip.lastBri16==(180U<<8));
+    fakeTime=2601; checkRealtimeMaintenance(); // timeout starts fade-out from briLast (180), not 0!
+    CHECK(realtimeFadeDir==RealtimeFadeDir::Out && realtimeFadeFromBri16==(180U<<8));
+    fakeTime=2951; checkRealtimeMaintenance(); // halfway through fade-out
+    CHECK(strip.lastBri16>(70U<<8) && strip.lastBri16<(110U<<8));
+    auto p2=packet(0,false,{90,50,30}); handleDDPPacket(&p2,DDP_HEADER_LEN+3); // resume reverses cleanly toward briLast!
+    CHECK(realtimeFadeDir==RealtimeFadeDir::In && realtimeFadeToBri16==(180U<<8));
+    fakeTime=3251; checkRealtimeMaintenance();
+    CHECK(realtimeFadeDir==RealtimeFadeDir::None && strip.lastBri16==(180U<<8));
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {

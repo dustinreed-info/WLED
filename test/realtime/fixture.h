@@ -29,7 +29,7 @@ inline uint8_t W(uint32_t c) { return c >> 24; }
 uint32_t fakeTime=100;
 uint32_t millis() { return fakeTime; }
 void yield() {}
-bool serialCanRX=true, serialCanTX=true, useMainSegmentOnly=false, realtimeRespectLedMaps=true;
+bool serialCanRX=true, serialCanTX=true, useMainSegmentOnly=false, realtimeRespectLedMaps=true, realtimeHasWhite=false;
 bool e131SkipOutOfSequence=true, arlsForceMaxBri=false, e131NewData=false, e131NewDataPushed=false;
 byte realtimeOverride=0, realtimeMode=0, bri=77, briT=77, briLast=77;
 uint16_t briT16=77<<8, briOld16=77<<8; // Q8.8 transition brightness used by realtimeLock()
@@ -40,7 +40,10 @@ bool arlsDisableGammaCorrection=true;
 float gammaCorrectVal=2.2f;
 namespace BusManager {
   bool busesReady=true;
+  bool ditherRefreshNeeded=false;
+  bool lastDitherSubLsb=false;
   bool canAllShow() { return busesReady; }
+  bool needsRealtimeDitherRefresh(bool hasSubLsbInput = false) { lastDitherSubLsb=hasSubLsbInput; return ditherRefreshNeeded; }
   void updateGammaUse(bool = false) {}
 }
 uint32_t realtimeTimeout=0, realtimeTimeoutMs=2500;
@@ -74,6 +77,8 @@ struct Segment {
 struct WS2812FX {
   std::vector<uint32_t> colors=std::vector<uint32_t>(8,0), shown=colors;
   uint32_t* _pixels=colors.data();
+  uint16_t* _realtimeRgb16=nullptr;
+  uint16_t _realtimeRgb16Len=0;
   uint16_t customMappingSize=0;
   uint16_t* customMappingTable=nullptr;
   Segment main;
@@ -98,6 +103,9 @@ struct WS2812FX {
   void setBrightness16(uint16_t b) { lastBri16=b; }
   void trigger() {}
   void setRealtimePixelColor(unsigned i, uint32_t c);
+  void setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8);
+  void clearRealtimeRgb16();
+  bool hasRealtimeRgb16() const { return _realtimeRgb16 != nullptr; }
   void show() { shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
   uint32_t getLastShow() const { return lastShow; }
   uint32_t getPixelColor(unsigned n) const;

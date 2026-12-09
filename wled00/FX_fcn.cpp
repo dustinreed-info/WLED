@@ -1420,6 +1420,9 @@ void WS2812FX::updatePixelBuffer() {
 #endif
   p_free(_pixels); // using realloc on large buffers can cause additional fragmentation instead of reducing it
   _pixels = nullptr;
+  p_free(_realtimeRgb16);
+  _realtimeRgb16 = nullptr;
+  _realtimeRgb16Len = 0;
   #ifdef WLED_DISABLE_GLOBAL_PIXELBUFFER
   // Skip the global framebuffer: blendSegment() encodes directly into bus encode buffers.
   // This saves N*4 bytes of heap (e.g. 1200B for 300 LEDs, 2000B for 500 LEDs).
@@ -1985,14 +1988,20 @@ void WS2812FX::show() {
 #ifdef ARDUINO_ARCH_ESP32
   const bool realtimeLocked = (realtimeMode != REALTIME_MODE_INACTIVE) && takeRealtimeLock(5);
 #endif
+  const bool useRealtimeRgb16 = (!renderSegments && _realtimeRgb16 != nullptr && _realtimeRgb16Len >= totalLen);
   for (size_t i = 0; i < totalLen; i++) {
     // when correctWB is true setSegmentCCT() will convert CCT into K with which we can then
     // correct/adjust RGB value according to desired CCT value, it will still affect actual WW/CW ratio
     if (_pixelCCT) { // cctFromRgb already excluded at allocation
       if (i == 0 || _pixelCCT[i-1] != _pixelCCT[i]) BusManager::setSegmentCCT(_pixelCCT[i], correctWB);
     }
-    uint32_t c = _pixels[i]; // need a copy, do not modify _pixels directly (no byte access allowed on ESP32)
-    BusManager::setPixelColor(getMappedPixelIndex(i), c);
+    if (useRealtimeRgb16) {
+      const size_t base = i * 3U;
+      BusManager::setPixelColorQ8(getMappedPixelIndex(i), _realtimeRgb16[base], _realtimeRgb16[base + 1U], _realtimeRgb16[base + 2U], 0);
+    } else {
+      uint32_t c = _pixels[i]; // need a copy, do not modify _pixels directly (no byte access allowed on ESP32)
+      BusManager::setPixelColor(getMappedPixelIndex(i), c);
+    }
   }
 #ifdef ARDUINO_ARCH_ESP32
   if (realtimeLocked) giveRealtimeLock();
@@ -2022,6 +2031,35 @@ void WS2812FX::setRealtimePixelColor(unsigned i, uint32_t c) {
     if (seg.isActive() && i < seg.length()) seg.setPixelColorRaw(i, c);
   } else {
     setPixelColor(i, c);
+  }
+}
+
+void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8) {
+  const uint8_t r8 = (uint8_t)std::min<uint32_t>((rQ8 + 128U) >> 8, 255U);
+  const uint8_t g8 = (uint8_t)std::min<uint32_t>((gQ8 + 128U) >> 8, 255U);
+  const uint8_t b8 = (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U);
+  setRealtimePixelColor(i, RGBW32(r8, g8, b8, 0));
+  if (useMainSegmentOnly) return;
+  const uint16_t totalLen = getLengthTotal();
+  if (i >= totalLen) return;
+  if (!_realtimeRgb16 || _realtimeRgb16Len != totalLen) {
+    p_free(_realtimeRgb16);
+    _realtimeRgb16 = static_cast<uint16_t*>(allocate_buffer((size_t)totalLen * 3U * sizeof(uint16_t), BFRALLOC_PREFER_PSRAM | BFRALLOC_CLEAR));
+    _realtimeRgb16Len = _realtimeRgb16 ? totalLen : 0;
+  }
+  if (_realtimeRgb16 && i < _realtimeRgb16Len) {
+    const size_t base = (size_t)i * 3U;
+    _realtimeRgb16[base]      = rQ8;
+    _realtimeRgb16[base + 1U] = gQ8;
+    _realtimeRgb16[base + 2U] = bQ8;
+  }
+}
+
+void WS2812FX::clearRealtimeRgb16() {
+  if (_realtimeRgb16) {
+    p_free(_realtimeRgb16);
+    _realtimeRgb16 = nullptr;
+    _realtimeRgb16Len = 0;
   }
 }
 

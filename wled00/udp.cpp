@@ -426,13 +426,18 @@ static uint16_t realtimeFadeDur = 0;
 static uint16_t realtimeFadeFromBri16 = 0;
 static uint16_t realtimeFadeToBri16 = 0;
 static uint16_t realtimeFadeCurrBri16 = 0;
+static uint32_t lastRealtimePacketShowMs = 0;
+
+static inline uint16_t realtimeTargetBri16() {
+  return arlsForceMaxBri ? (255U << 8) : (briT16 ? briT16 : (uint16_t(briLast) << 8));
+}
 
 void realtimeLock(uint32_t timeoutMs, byte md)
 {
   const bool wasInactive = !realtimeMode;
   if (realtimeFadeDir == RealtimeFadeDir::Out) {
     // Reverse an in-progress exit fade smoothly back up to live brightness.
-    const uint16_t targetBri16 = arlsForceMaxBri ? (255U << 8) : briT16;
+    const uint16_t targetBri16 = realtimeTargetBri16();
     if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0 && realtimeFadeCurrBri16 < targetBri16) {
       realtimeFadeDir = RealtimeFadeDir::In;
       realtimeFadeStart = millis();
@@ -442,12 +447,12 @@ void realtimeLock(uint32_t timeoutMs, byte md)
     } else {
       realtimeFadeDir = RealtimeFadeDir::None;
       realtimeFadeDur = 0;
-      if (!arlsForceMaxBri) strip.setBrightness16(briT16);
+      if (!arlsForceMaxBri) strip.setBrightness16(targetBri16);
     }
   }
   if (wasInactive && !realtimeOverride) {
     if (!useMainSegmentOnly && transitionDelay > 0) {
-      const uint16_t targetBri16 = arlsForceMaxBri ? (255U << 8) : (briT16 ? briT16 : (uint16_t(briLast) << 8));
+      const uint16_t targetBri16 = realtimeTargetBri16();
       if (briT16 < targetBri16) {
         realtimeFadeDir = RealtimeFadeDir::In;
         realtimeFadeStart = millis();
@@ -509,8 +514,11 @@ void exitRealtime() {
     if (realtimeOverride == REALTIME_OVERRIDE_ONCE) realtimeOverride = REALTIME_OVERRIDE_NONE;
     realtimeTimeout = 0; // cancel realtime mode immediately
     realtimeMode = REALTIME_MODE_INACTIVE; // inform UI immediately
+    realtimeHasWhite = false;
+    strip.clearRealtimeRgb16();
     e131NewData = false;
     e131NewDataPushed = false;
+    lastRealtimePacketShowMs = 0;
     BusManager::updateGammaUse();
     strip.setBrightness(bri, true);
     realtimeIP[0] = 0;
@@ -552,6 +560,7 @@ static inline void showRealtimeFrame() {
     strip.trigger();
   } else if (BusManager::canAllShow()) {
     e131NewData = false;
+    lastRealtimePacketShowMs = millis();
     strip.show();
   } else {
     e131NewDataPushed = true;
@@ -584,11 +593,22 @@ void handleNotifications()
   }
 
   // show new realtime data once buses are idle, at most every 16 ms unless a DDP frame ended with PUSH (follows target refresh rate, capped at 16 ms)
-  if (e131NewData && BusManager::canAllShow() && millis() - strip.getLastShow() >= (e131NewDataPushed ? std::min<uint32_t>(strip.getFrameTime(), 16U) : 16U))
+  if (e131NewData && BusManager::canAllShow() && millis() - lastRealtimePacketShowMs >= (e131NewDataPushed ? std::min<uint32_t>(strip.getFrameTime(), 16U) : 16U))
   {
     e131NewData = false;
+    lastRealtimePacketShowMs = millis();
     if (useMainSegmentOnly) strip.trigger();
     else                    strip.show();
+  }
+
+  // Re-present cached realtime frame at high FPS when sub-LSB temporal dithering is active,
+  // without stalling incoming packets (paced separately via lastRealtimePacketShowMs) or extending realtimeTimeout.
+  if (!e131NewData && realtimeMode && !realtimeOverride && !useMainSegmentOnly
+      && realtimeFadeDir != RealtimeFadeDir::Out
+      && BusManager::needsRealtimeDitherRefresh(strip.hasRealtimeRgb16()) && BusManager::canAllShow()
+      && (millis() - strip.getLastShow() >= 8U))
+  {
+    strip.show();
   }
 
   // Compare finite deadlines across millis() rollover; 0 cancels immediately.
@@ -600,7 +620,7 @@ void handleNotifications()
         if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0) {
           const uint16_t startBri16 = (realtimeFadeDir == RealtimeFadeDir::In)
             ? realtimeFadeCurrBri16
-            : (arlsForceMaxBri ? (255U << 8) : briT16);
+            : realtimeTargetBri16();
           realtimeFadeDir = RealtimeFadeDir::Out;
           realtimeFadeDur = (bri > 0)
             ? std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_ON_MS)
@@ -655,6 +675,8 @@ void handleNotifications()
       uint8_t lbuf[packetSize];
       rgbUdp.read(lbuf, packetSize);
       realtimeLock(realtimeTimeoutMs, REALTIME_MODE_HYPERION);
+      realtimeHasWhite = false;
+      strip.clearRealtimeRgb16();
       if (realtimeOverride) return;
       unsigned totalLen = strip.getLengthTotal();
       for (size_t i = 0, id = 0; i < packetSize -2 && id < totalLen; i += 3, id++) {
@@ -728,6 +750,8 @@ void handleNotifications()
 
       realtimeIP = (isSupp) ? notifier2Udp.remoteIP() : notifierUdp.remoteIP();
       realtimeLock(realtimeTimeoutMs, REALTIME_MODE_TPM2NET);
+      realtimeHasWhite = false;
+      strip.clearRealtimeRgb16();
       if (realtimeOverride) return;
 
       tpmPacketCount++; //increment the packet count
@@ -763,6 +787,8 @@ void handleNotifications()
       } else {
         realtimeLock(udpIn[1]*1000 +1, REALTIME_MODE_UDP);
       }
+      realtimeHasWhite = (udpIn[0] == 3 || udpIn[0] == 5);
+      strip.clearRealtimeRgb16();
       if (realtimeOverride) return;
 
       unsigned totalLen = strip.getLengthTotal();
@@ -831,6 +857,12 @@ void setRealtimePixel(uint32_t i, byte r, byte g, byte b, byte w)
 {
   unsigned pixel;
   if (mapRealtimePixel(i, pixel)) strip.setRealtimePixelColor(pixel, RGBW32(r,g,b,w));
+}
+
+void setRealtimePixel16(uint32_t i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8)
+{
+  unsigned pixel;
+  if (mapRealtimePixel(i, pixel)) strip.setRealtimePixelColorQ8(pixel, rQ8, gQ8, bQ8);
 }
 
 // Read the same unscaled buffer the stream writes, for partial-channel updates.

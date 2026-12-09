@@ -66,11 +66,14 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     }
   }
 
-  unsigned ddpChannelsPerLed = 3; // default to RGB
-  if ((p->dataType & 0b00111000)>>3 == 0b011) ddpChannelsPerLed = 4; // RGBW data type (see DDP protocol definition)
+  const uint8_t ddpTypeBits = (p->dataType & 0b00111000) >> 3;
+  const uint8_t ddpSizeBits = p->dataType & 0b00000111;
+  const bool ddpIs16BitRgb = (ddpTypeBits == 0b001 && ddpSizeBits == 0b100); // DDP RGB 16-bit (0x0C, 6 bytes/LED big-endian)
+  unsigned ddpChannelsPerLed = (ddpTypeBits == 0b011) ? 4 : 3; // RGBW or RGB
+  const unsigned ddpBytesPerLed = ddpIs16BitRgb ? 6U : ddpChannelsPerLed;
 
   uint32_t channelOffset = ntohl(p->channelOffset);
-  uint32_t start = channelOffset / ddpChannelsPerLed;
+  uint32_t start = channelOffset / ddpBytesPerLed;
   start += DMXAddress / ddpChannelsPerLed;
   uint16_t dataLen = htons(p->dataLen);
   uint8_t* data = p->data;
@@ -102,24 +105,46 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   ddpLastRxMs = ddpNowMs;
   ddpPacketsRx++;
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
+  realtimeHasWhite = (!ddpIs16BitRgb && ddpChannelsPerLed == 4);
 
   if (!realtimeOverride) {
-    unsigned channel = channelOffset % ddpChannelsPerLed;
-    unsigned remaining = dataLen;
-    for (uint32_t i = start; remaining > 0; i++) {
-      if (channel == 0 && remaining >= ddpChannelsPerLed) {
-        // Preserve the complete-pixel fast path used by normal Ambilight senders.
-        setRealtimePixel(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed > 3 ? data[c+3] : 0);
-        c += ddpChannelsPerLed;
-        remaining -= ddpChannelsPerLed;
-      } else {
-        uint32_t previous = getRealtimePixel(i);
-        uint8_t color[4] = {R(previous), G(previous), B(previous), ddpChannelsPerLed > 3 ? W(previous) : uint8_t(0)};
-        unsigned take = std::min(ddpChannelsPerLed - channel, remaining);
-        for (unsigned k = 0; k < take; k++) color[channel+k] = data[c++];
-        setRealtimePixel(i, color[0], color[1], color[2], color[3]);
-        remaining -= take;
-        channel = 0;
+    if (ddpIs16BitRgb) {
+      unsigned remaining = dataLen;
+      unsigned lead = channelOffset % 6U;
+      if (lead > 0) {
+        unsigned skip = std::min(6U - lead, remaining);
+        c += skip;
+        remaining -= skip;
+        start++;
+      }
+      for (uint32_t i = start; remaining >= 6U; i++, c += 6U, remaining -= 6U) {
+        const uint16_t r16 = ((uint16_t)data[c]   << 8) | data[c+1];
+        const uint16_t g16 = ((uint16_t)data[c+2] << 8) | data[c+3];
+        const uint16_t b16 = ((uint16_t)data[c+4] << 8) | data[c+5];
+        const uint16_t rQ8 = (uint16_t)(((uint32_t)r16 * 65280U + 32768U) / 65535U);
+        const uint16_t gQ8 = (uint16_t)(((uint32_t)g16 * 65280U + 32768U) / 65535U);
+        const uint16_t bQ8 = (uint16_t)(((uint32_t)b16 * 65280U + 32768U) / 65535U);
+        setRealtimePixel16(i, rQ8, gQ8, bQ8);
+      }
+    } else {
+      strip.clearRealtimeRgb16();
+      unsigned channel = channelOffset % ddpChannelsPerLed;
+      unsigned remaining = dataLen;
+      for (uint32_t i = start; remaining > 0; i++) {
+        if (channel == 0 && remaining >= ddpChannelsPerLed) {
+          // Preserve the complete-pixel fast path used by normal Ambilight senders.
+          setRealtimePixel(i, data[c], data[c+1], data[c+2], ddpChannelsPerLed > 3 ? data[c+3] : 0);
+          c += ddpChannelsPerLed;
+          remaining -= ddpChannelsPerLed;
+        } else {
+          uint32_t previous = getRealtimePixel(i);
+          uint8_t color[4] = {R(previous), G(previous), B(previous), ddpChannelsPerLed > 3 ? W(previous) : uint8_t(0)};
+          unsigned take = std::min(ddpChannelsPerLed - channel, remaining);
+          for (unsigned k = 0; k < take; k++) color[channel+k] = data[c++];
+          setRealtimePixel(i, color[0], color[1], color[2], color[3]);
+          remaining -= take;
+          channel = 0;
+        }
       }
     }
   }
@@ -239,6 +264,8 @@ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8
       if (availDMXLen < 3) return;
 
       realtimeLock(realtimeTimeoutMs, mde);
+      realtimeHasWhite = (availDMXLen > 3);
+      strip.clearRealtimeRgb16();
 
       if (realtimeOverride) return;
 
@@ -252,6 +279,8 @@ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8
       if (availDMXLen < 4) return;
 
       realtimeLock(realtimeTimeoutMs, mde);
+      realtimeHasWhite = (availDMXLen > 4);
+      strip.clearRealtimeRgb16();
       if (realtimeOverride) return;
       wChannel = (availDMXLen > 4) ? e131_data[dataOffset+4] : 0;
 
@@ -391,6 +420,8 @@ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8
         }
 
         realtimeLock(realtimeTimeoutMs, mde);
+        realtimeHasWhite = is4Chan;
+        strip.clearRealtimeRgb16();
         if (realtimeOverride) return;
 
         if (ledsTotal > totalLen) {

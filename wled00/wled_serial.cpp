@@ -93,6 +93,8 @@ class SerialFrameBuffer {
         }
       }
       realtimeLock(realtimeTimeoutMs, REALTIME_MODE_ADALIGHT);
+      realtimeHasWhite = false;
+      strip.clearRealtimeRgb16();
       if (realtimeOverride) return;
       for (unsigned i = 0; i < _span; i++) strip.setRealtimePixelColor(_start + i, _pixels[i]);
       strip.show();

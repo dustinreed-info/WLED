@@ -126,6 +126,14 @@ class Bus {
     virtual void     clearPixels()                              {} // zero encode buffer to black (no-op for non-digital buses)
     virtual void     setStatusPixel(uint32_t c)                 {}
     virtual void     setPixelColor(unsigned pix, uint32_t c)    = 0;
+    virtual void     setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0) {
+      const uint8_t r = (uint8_t)std::min<uint32_t>((rQ8 + 128U) >> 8, 255U);
+      const uint8_t g = (uint8_t)std::min<uint32_t>((gQ8 + 128U) >> 8, 255U);
+      const uint8_t b = (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U);
+      const uint8_t w = (uint8_t)std::min<uint32_t>((wQ8 + 128U) >> 8, 255U);
+      setPixelColor(pix, RGBW32(r, g, b, w));
+    }
+    virtual bool     needsRealtimeDitherRefresh(bool /*hasSubLsbInput*/ = false) const { return false; }
     virtual void     setBrightness(uint8_t b)                   { setBrightness16((uint16_t)b << 8); };
     virtual void     setBrightness16(uint16_t b)                { _bri16 = b; };
     virtual void     setColorOrder(uint8_t co)                  {}
@@ -197,6 +205,7 @@ class Bus {
       #endif
     }
     static CctPixel calculateCCT(uint32_t c, int16_t cctValue);
+    static void calculateCCTQ8(uint16_t wQ8, uint32_t rgbForKelvin, int16_t cctValue, uint16_t &wwQ8, uint16_t &cwQ8);
 
   protected:
     uint8_t  _type;
@@ -229,6 +238,7 @@ class Bus {
     uint8_t _busSpeedFactor = 100; // percent, default 100 = default timings
 
     uint32_t autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue, uint32_t cctRgb = 0) const;
+    void autoWhiteCalcQ8(uint16_t &r, uint16_t &g, uint16_t &b, uint16_t &w, uint16_t &ww, uint16_t &cw, int16_t cctValue, uint32_t cctRgb = 0) const;
 };
 
 
@@ -242,6 +252,8 @@ class BusDigital : public Bus {
     void clearPixels() override;
     void setStatusPixel(uint32_t c) override;
     [[gnu::hot]] void setPixelColor(unsigned pix, uint32_t c) override;
+    [[gnu::hot]] void setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0) override;
+    bool needsRealtimeDitherRefresh(bool hasSubLsbInput = false) const override;
     void setColorOrder(uint8_t colorOrder) override;
     [[gnu::hot]] uint32_t getPixelColor(unsigned pix) const override;
     uint8_t  getColorOrder() const override  { return _colorOrder; }
@@ -270,9 +282,13 @@ class BusDigital : public Bus {
     uint8_t  _colorOrder;   // saved color-order byte. Encoder indices are built from it once, at creation.
     uint8_t  _protocolType; // used wire protocol: timing is shared in parallel buses, color channels can differ
     bool     _hasColorOrderMap = false;
-    bool     _allowDither = false;
+    bool     _isSoftwareDimmed = false;
+    uint8_t  _ditherBits = 0;      // 0 = round-to-nearest, 2 = 4-phase, 3 = 8-phase
+    uint8_t  _slowFrameCount = 0;  // hysteresis counter against single-frame jitter spikes
     uint8_t  _ditherPhase = 0;
     uint32_t _lastShowUs = 0;
+    uint32_t _frameTimeUs = 0;
+    [[gnu::hot]] void encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8, uint32_t cRaw);
     uint8_t  _pins[2] = {255, 255};
     uint8_t  _driverType; // BusDriverType: BUSDRV_RMT / BUSDRV_PARHW / BUSDRV_BITBANG
     uint8_t  _milliAmpsPerLed;
@@ -488,7 +504,9 @@ namespace BusManager {
 
   void updateGammaUse(bool forceTableUpdate = false);
   [[gnu::hot]] void     setPixelColor(unsigned pix, uint32_t c);
+  [[gnu::hot]] void     setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0);
   [[gnu::hot]] uint32_t getPixelColor(unsigned pix);
+  bool        needsRealtimeDitherRefresh(bool hasSubLsbInput = false);
   void        clearPixels(size_t n); // zero all bus encode buffers for first n physical pixels
   void        show();
   bool        canAllShow();

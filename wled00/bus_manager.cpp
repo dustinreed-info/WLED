@@ -69,17 +69,20 @@ uint8_t ColorOrderMap::getPixelColorOrder(uint16_t pix, uint8_t defaultColorOrde
 }
 
 
-// Computes the warm/cold white split using the supplied CCT Value
-CctPixel Bus::calculateCCT(uint32_t c, int16_t cctValue) {
-  unsigned w = W(c);
-  if (w == 0) return CctPixel{};
-  unsigned cct = 0; //0 - full warm white, 255 - full cold white
+// Computes the warm/cold white split in Q8.8 precision using the supplied CCT value
+void Bus::calculateCCTQ8(uint16_t wQ8, uint32_t rgbForKelvin, int16_t cctValue, uint16_t &wwQ8, uint16_t &cwQ8) {
+  if (wQ8 == 0) {
+    wwQ8 = 0;
+    cwQ8 = 0;
+    return;
+  }
+  unsigned cct = 0; // 0 - full warm white, 255 - full cold white
 
   if (cctValue > -1) {                                       // using RGB?
     if (cctValue >= 1900)    cct = (cctValue - 1900) >> 5;   // convert K in relative format
     else if (cctValue < 256) cct = cctValue;                 // already relative
   } else {
-    cct = (approximateKelvinFromRGB(c) - 1900) >> 5;  // convert K (from RGB value) to relative format
+    cct = (approximateKelvinFromRGB(rgbForKelvin) - 1900) >> 5;  // convert K (from RGB value) to relative format
   }
 
   // CCT blending modes (_cctBlend):
@@ -95,14 +98,23 @@ CctPixel Bus::calculateCCT(uint32_t c, int16_t cctValue) {
     ww_val = _cctBlend ? ((int32_t)(255 - cct) * 255) / (255 - _cctBlend) : 255 - cct; // additive blending
     cw_val = _cctBlend ? ((int32_t) cct      * 255) / (255 - _cctBlend) : cct;
   }
-  CctPixel cctResult{};
-  cctResult.ww = (uint8_t)(ww_val < 0 ? 0 : ww_val > 255 ? 255 : ww_val);
-  cctResult.cw = (uint8_t)(cw_val < 0 ? 0 : cw_val > 255 ? 255 : cw_val);
+  const uint32_t wwWeight = (uint32_t)(ww_val < 0 ? 0 : ww_val > 255 ? 255 : ww_val);
+  const uint32_t cwWeight = (uint32_t)(cw_val < 0 ? 0 : cw_val > 255 ? 255 : cw_val);
 
-  // brightness scaling, rounded to nearest: truncating both drops up to one step from each channel, so a dimmed strip
-  // loses light (w = 1 gives ww = cw = 0 for any mixed CCT). Adding 127 rounds a tie down, so ww + cw never exceeds w.
-  cctResult.ww = (w * cctResult.ww + 127) / 255;
-  cctResult.cw = (w * cctResult.cw + 127) / 255;
+  // Adding 127 rounds a tie down so ww + cw never exceeds w.
+  wwQ8 = (uint16_t)(((uint32_t)wQ8 * wwWeight + 127U) / 255U);
+  cwQ8 = (uint16_t)(((uint32_t)wQ8 * cwWeight + 127U) / 255U);
+}
+
+// Computes the warm/cold white split using the supplied CCT Value
+CctPixel Bus::calculateCCT(uint32_t c, int16_t cctValue) {
+  unsigned w = W(c);
+  if (w == 0) return CctPixel{};
+  uint16_t wwQ8 = 0, cwQ8 = 0;
+  calculateCCTQ8((uint16_t)w << 8, c, cctValue, wwQ8, cwQ8);
+  CctPixel cctResult{};
+  cctResult.ww = (uint8_t)std::min<uint32_t>((wwQ8 + 127U) >> 8, 255U);
+  cctResult.cw = (uint8_t)std::min<uint32_t>((cwQ8 + 127U) >> 8, 255U);
   return cctResult;
 }
 
@@ -111,6 +123,8 @@ uint32_t Bus::autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue, u
   cctResult = CctPixel{};
   unsigned aWM = _autoWhiteMode;
   if (_gAWM < AW_GLOBAL_DISABLED) aWM = _gAWM;
+  // Preserve explicit 4-channel realtime RGBW streams (e.g., HyperHDR ICE RGBW over DDP/DRGBW).
+  if (realtimeMode && !realtimeOverride && realtimeHasWhite) aWM = RGBW_MODE_MANUAL_ONLY;
   CRGBW cIn = (cctValue < 0 && cctRgb) ? cctRgb : c; // preserve unscaled sRGB for RGB-derived CCT
   unsigned w = W(c);
   if (aWM != RGBW_MODE_MANUAL_ONLY) {
@@ -132,6 +146,32 @@ uint32_t Bus::autoWhiteCalc(uint32_t c, CctPixel &cctResult, int16_t cctValue, u
     cctResult = calculateCCT(cIn, cctValue);
   }
   return c;
+}
+
+// Calculates white channel and CCT split in Q8.8 linear precision before final quantization/dithering.
+void Bus::autoWhiteCalcQ8(uint16_t &r, uint16_t &g, uint16_t &b, uint16_t &w, uint16_t &ww, uint16_t &cw, int16_t cctValue, uint32_t cctRgb) const {
+  ww = 0;
+  cw = 0;
+  unsigned aWM = _autoWhiteMode;
+  if (_gAWM < AW_GLOBAL_DISABLED) aWM = _gAWM;
+  if (realtimeMode && !realtimeOverride && realtimeHasWhite) aWM = RGBW_MODE_MANUAL_ONLY;
+  if (aWM != RGBW_MODE_MANUAL_ONLY) {
+    if (aWM == RGBW_MODE_DUAL && w > 0) {
+      // ignore auto-white calculation if w>0 and mode DUAL
+    } else if (aWM == RGBW_MODE_MAX) {
+      w = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    } else {
+      w = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      if (aWM == RGBW_MODE_AUTO_ACCURATE) { r -= w; g -= w; b -= w; }
+    }
+  }
+  if (_hasCCT && w > 0) {
+    const uint32_t rgbForKelvin = (cctValue < 0 && cctRgb) ? cctRgb
+      : RGBW32((uint8_t)std::min<uint32_t>((r + 128U) >> 8, 255U),
+               (uint8_t)std::min<uint32_t>((g + 128U) >> 8, 255U),
+               (uint8_t)std::min<uint32_t>((b + 128U) >> 8, 255U), 0);
+    calculateCCTQ8(w, rgbForKelvin, cctValue, ww, cw);
+  }
 }
 
 // Default implementation for Bus::getChannelLayout() — returns a static default.
@@ -228,6 +268,17 @@ BusDigital::BusDigital(const BusConfig &bc)
   // fix for wled#4759
   if (_valid) {
     _busPtr->setNumPixels(lenToCreate + _skip);
+    _isSoftwareDimmed = (!is16bit() && _type != TYPE_TM1814 && _type != TYPE_TM1815 && _type != TYPE_APA102);
+    const uint32_t totalPix = (uint32_t)lenToCreate + _skip;
+    if (!is2Pin(bc.type)) {
+      const uint32_t bitsPerPix = (uint32_t)_busProperties.numChannels * (_busProperties.is16bit ? 16U : 8U);
+      const uint32_t bitPeriodNs = isParHw()
+        ? _busProperties.timing.bitPeriod()
+        : ((uint32_t)_busProperties.timing.t0h_ns + _busProperties.timing.t0l_ns);
+      _frameTimeUs = (uint32_t)(((uint64_t)totalPix * bitsPerPix * bitPeriodNs) / 1000ULL + _busProperties.timing.reset_us);
+    } else {
+      _frameTimeUs = (uint32_t)(((uint64_t)totalPix * 24U * 1000ULL) / std::max<uint16_t>(_frequencykHz, 1U));
+    }
   }
 
   if (!_valid)
@@ -338,6 +389,13 @@ void BusDigital::applyBriLimit(uint8_t newBri) {
   _colorSum = 0; // reset for next frame
 }
 
+bool BusDigital::needsRealtimeDitherRefresh(bool hasSubLsbInput) const {
+  if (!_valid || !_isSoftwareDimmed || _bri16 == 0) return false;
+  // Require wire transmit time <= 11.5 ms (>= ~87 FPS) so 2/3-bit temporal dithering stays flicker-free.
+  if (_frameTimeUs > 11500U) return false;
+  return hasSubLsbInput || _bri16 < (255U << 8) || applyGamma || Bus::_cct >= 1900;
+}
+
 void BusDigital::show() {
   if (!_valid) return;
   if (BusManager::_useABL)
@@ -347,9 +405,25 @@ void BusDigital::show() {
   const uint32_t nowUs = micros();
   const uint32_t dtUs = nowUs - _lastShowUs;
   _lastShowUs = nowUs;
-  // Enable 3-bit ordered temporal dithering only for standalone high-FPS (>= ~91 FPS) 8-bit software-dimmed buses.
-  _allowDither = (!realtimeMode && dtUs > 0 && dtUs <= 11000U
-    && !is16bit() && _type != TYPE_TM1814 && _type != TYPE_TM1815 && _type != TYPE_APA102);
+  // Adaptive unbiased ordered temporal dithering for high-FPS 8-bit software-dimmed buses (standalone & realtime):
+  //   >= ~114 FPS (<= 8.8 ms): 3-bit (8-phase, 11-bit effective)
+  //   ~80-113 FPS (<= 12.5 ms): 2-bit (4-phase, 10-bit effective)
+  //   < ~80 FPS: round-to-nearest after 2 consecutive slow frames (hysteresis against single-frame WiFi spikes)
+  if (_isSoftwareDimmed && dtUs > 0) {
+    if (dtUs <= 8800U) {
+      _ditherBits = 3;
+      _slowFrameCount = 0;
+    } else if (dtUs <= 12500U) {
+      _ditherBits = 2;
+      _slowFrameCount = 0;
+    } else if (++_slowFrameCount >= 2U) {
+      _ditherBits = 0;
+      _slowFrameCount = 2U;
+    }
+  } else {
+    _ditherBits = 0;
+    _slowFrameCount = 0;
+  }
   _ditherPhase = (_ditherPhase + 1U) & 7U;
   _busPtr->show();
 }
@@ -372,53 +446,70 @@ void BusDigital::setStatusPixel(uint32_t c) {
   }
 }
 
-// TODO: this function may still need some optimization, making better use of the new bus architecture
-// Note: using WLED_O2_ATTR makes this function ~7% faster at the expense of 600 bytes of flash
-// Note: there is no benefit of putting this in IRAM: IRAM: 34.2fps, no IRAM: 34.3fps
-void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
-  if (!_valid) return;
-  const unsigned globalPix = pix + _start;
-  if (_reversed) pix = _len - pix -1;
-  pix += _skip;
+void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8, uint32_t cRaw) {
+  // Centered unbiased Bayer thresholds (mean = 128) for 3-bit (8-phase) and 2-bit (4-phase) temporal dithering.
+  // When dithering is off (_ditherBits == 0), thresh = 127 performs exact round-to-nearest.
+  static constexpr uint8_t DITHER_THRESH_8[8] = { 16, 144, 80, 208, 48, 176, 112, 240 };
+  static constexpr uint8_t DITHER_THRESH_4[4] = { 32, 160, 96, 224 };
+
+  uint32_t c = 0;
   CctPixel cct{};
-  if (c > 0) {
-    const uint32_t cRaw = c; // preserve pre-fade/pre-gamma RGB for cctFromRgb Kelvin approximation
-    if (_bri16 == 0) {
-      c = 0;
-    } else if (__builtin_expect(_allowDither && _bri16 < (255U << 8), 0)) {
-      static constexpr uint8_t DITHER_THRESH[8] = { 0, 128, 64, 192, 32, 160, 96, 224 };
-      if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
-      if (applyGamma) c = gamma32(c); // apply gamma correction before linear Q8.8 brightness dithering
-      const uint32_t briScale = (uint32_t)_bri16 + (_bri16 >> 8);
-      const uint8_t thresh = DITHER_THRESH[(_ditherPhase + (pix & 7U)) & 7U];
-      uint8_t* ch = reinterpret_cast<uint8_t*>(&c);
-      for (uint_fast8_t i = 0; i < 4; i++) {
-        if (ch[i]) {
-          const uint32_t q8 = ((uint32_t)ch[i] * briScale + 128U) >> 8;
-          uint_fast16_t out = q8 >> 8;
-          if ((q8 & 0xFFU) > thresh && out < 255U) out++;
-          ch[i] = static_cast<uint8_t>(out);
-        }
-      }
-    } else {
-      uint8_t bri = _busPtr->getBusBri();
-      if (applyGamma) bri = gamma8inv(bri); // gamma-invert brightness so dimming is linear after gamma correction (gammaCorrectBri if used is applied in setBrightness())
-      c = color_fade(c, bri, false); // apply software brightness scaling (no op for 16bit types, residual scale if HW current scaling is used)
-      if (Bus::_cct >= 1900) c = colorBalanceFromKelvin(Bus::_cct, c); // apply sRGB Kelvin white balance before gamma
-      if (applyGamma) c = gamma32(c); // apply gamma correction if (currently) used
+  if ((rQ8 | gQ8 | bQ8 | wQ8) != 0 && _bri16 != 0) {
+    if (Bus::_cct >= 1900) {
+      uint16_t wbGains[3];
+      getKelvinBalanceLinearQ16(Bus::_cct, wbGains);
+      if (rQ8) rQ8 = (uint16_t)(((uint32_t)rQ8 * wbGains[0] + 32768U) >> 16);
+      if (gQ8) gQ8 = (uint16_t)(((uint32_t)gQ8 * wbGains[1] + 32768U) >> 16);
+      if (bQ8) bQ8 = (uint16_t)(((uint32_t)bQ8 * wbGains[2] + 32768U) >> 16);
     }
-    if (c > 0 && hasWhite()) {
-      c = autoWhiteCalc(c, cct, Bus::_cct, cRaw);
+
+    uint32_t briScale = 65536U;
+    if (_isSoftwareDimmed) {
+      if (_bri16 < (255U << 8)) briScale = (uint32_t)_bri16 + (_bri16 >> 8);
+    } else if (!is16bit()) {
+      // TM1814 / TM1815 / APA102 software residual brightness
+      const uint8_t resBri = _busPtr->getBusBri();
+      if (resBri < 255U) briScale = ((uint32_t)resBri << 8) + resBri;
     }
-    if (BusManager::_useABL) {
-      // Accumulate brightness-scaled channel values for current estimation.
-      // For 16-bit types c is unscaled (bri=255 above); ABL slightly over-estimates at low brightness.
-      uint8_t r = R(c), g = G(c), b = B(c);
+
+    if (briScale < 65536U) {
+      if (rQ8) rQ8 = (uint16_t)(((uint32_t)rQ8 * briScale + 32768U) >> 16);
+      if (gQ8) gQ8 = (uint16_t)(((uint32_t)gQ8 * briScale + 32768U) >> 16);
+      if (bQ8) bQ8 = (uint16_t)(((uint32_t)bQ8 * briScale + 32768U) >> 16);
+      if (wQ8) wQ8 = (uint16_t)(((uint32_t)wQ8 * briScale + 32768U) >> 16);
+    }
+
+    uint16_t wwQ8 = 0, cwQ8 = 0;
+    if (hasWhite() && (rQ8 | gQ8 | bQ8 | wQ8) != 0) {
+      autoWhiteCalcQ8(rQ8, gQ8, bQ8, wQ8, wwQ8, cwQ8, Bus::_cct, cRaw);
+    }
+
+    const uint8_t thresh = (_ditherBits == 3)
+      ? DITHER_THRESH_8[(_ditherPhase + (pix & 7U)) & 7U]
+      : (_ditherBits == 2)
+        ? DITHER_THRESH_4[(_ditherPhase + (pix & 3U)) & 3U]
+        : 127U;
+
+    auto quantize = [thresh](uint16_t q8) -> uint8_t {
+      uint_fast16_t out = q8 >> 8;
+      if ((q8 & 0xFFU) > thresh && out < 255U) out++;
+      return static_cast<uint8_t>(out);
+    };
+
+    const uint8_t r = quantize(rQ8);
+    const uint8_t g = quantize(gQ8);
+    const uint8_t b = quantize(bQ8);
+    const uint8_t w = quantize(wQ8);
+    c = RGBW32(r, g, b, w);
+    if (hasCCT()) {
+      cct.ww = quantize(wwQ8);
+      cct.cw = quantize(cwQ8);
+    }
+
+    if (BusManager::_useABL && (c > 0 || cct.wwcw > 0)) {
       if (_milliAmpsPerLed < 255) { // normal ABL
-        // CCT LEDs drive warm and cold white separately (both can be on), not the combined W;
-        // WWA has no RGB and drives WW on two of its three channels (see resolveChannelLayout())
         if (_type == TYPE_WS2812_WWA) _colorSum += cct.cw + 2 * cct.ww;
-        else _colorSum += r + g + b + (hasCCT() ? cct.ww + cct.cw : W(c));
+        else _colorSum += r + g + b + (hasCCT() ? cct.ww + cct.cw : w);
       } else { // wacky WS2815 power model, ignore white channel, use max of RGB (issue #549)
         _colorSum += ((r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b));
       }
@@ -432,6 +523,87 @@ void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
   }
 
   _busPtr->setPixelColor(pix, c, cct.wwcw);
+}
+
+// TODO: this function may still need some optimization, making better use of the new bus architecture
+// Note: using WLED_O2_ATTR makes this function ~7% faster at the expense of 600 bytes of flash
+// Note: there is no benefit of putting this in IRAM: IRAM: 34.2fps, no IRAM: 34.3fps
+void BusDigital::setPixelColor(unsigned pix, uint32_t c) {
+  if (!_valid) return;
+  const unsigned globalPix = pix + _start;
+  if (_reversed) pix = _len - pix - 1;
+  pix += _skip;
+
+  if (c == 0 || _bri16 == 0) {
+    CctPixel cct{};
+    if (__builtin_expect(_hasColorOrderMap, 0)) {
+      const uint8_t colorOrder = _colorOrderMap.getPixelColorOrder(globalPix, _colorOrder);
+      const uint8_t numChannels = hasCCT() ? 5 : (hasWhite() ? 4 : 3);
+      translateLegacyColorOrder(c, cct, colorOrder, _colorOrder, numChannels, _protocolType);
+    }
+    _busPtr->setPixelColor(pix, 0, 0);
+    return;
+  }
+
+  // Zero-overhead 8-bit fast path for full-brightness linear input (e.g. HyperHDR at bri=255 with realtime gamma disabled).
+  if (__builtin_expect(_isSoftwareDimmed && _bri16 == (255U << 8) && !applyGamma && Bus::_cct < 1900, 1)) {
+    CctPixel cct{};
+    if (hasWhite()) {
+      c = autoWhiteCalc(c, cct, Bus::_cct, c);
+    }
+    if (BusManager::_useABL) {
+      uint8_t r = R(c), g = G(c), b = B(c);
+      if (_milliAmpsPerLed < 255) {
+        if (_type == TYPE_WS2812_WWA) _colorSum += cct.cw + 2 * cct.ww;
+        else _colorSum += r + g + b + (hasCCT() ? cct.ww + cct.cw : W(c));
+      } else {
+        _colorSum += ((r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b));
+      }
+    }
+    if (__builtin_expect(_hasColorOrderMap, 0)) {
+      const uint8_t colorOrder = _colorOrderMap.getPixelColorOrder(globalPix, _colorOrder);
+      const uint8_t numChannels = hasCCT() ? 5 : (hasWhite() ? 4 : 3);
+      translateLegacyColorOrder(c, cct, colorOrder, _colorOrder, numChannels, _protocolType);
+    }
+    _busPtr->setPixelColor(pix, c, cct.wwcw);
+    return;
+  }
+
+  const uint16_t rQ8 = applyGamma ? gamma16(R(c)) : ((uint16_t)R(c) << 8);
+  const uint16_t gQ8 = applyGamma ? gamma16(G(c)) : ((uint16_t)G(c) << 8);
+  const uint16_t bQ8 = applyGamma ? gamma16(B(c)) : ((uint16_t)B(c) << 8);
+  const uint16_t wQ8 = applyGamma ? gamma16(W(c)) : ((uint16_t)W(c) << 8);
+  encodePixelQ8(pix, globalPix, rQ8, gQ8, bQ8, wQ8, c);
+}
+
+void BusDigital::setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8) {
+  if (!_valid) return;
+  const unsigned globalPix = pix + _start;
+  if (_reversed) pix = _len - pix - 1;
+  pix += _skip;
+
+  auto applyGammaQ8 = [](uint16_t q8) -> uint16_t {
+    if (q8 == 0) return 0;
+    const uint8_t idx = (uint8_t)std::min<uint16_t>(q8 >> 8, 255U);
+    const uint16_t g0 = gamma16(idx);
+    if (idx == 255U || (q8 & 0xFFU) == 0) return g0;
+    const uint16_t g1 = gamma16(idx + 1U);
+    return (uint16_t)(g0 + (((uint32_t)(g1 - g0) * (q8 & 0xFFU) + 128U) >> 8));
+  };
+
+  const uint32_t cRaw = RGBW32(
+    (uint8_t)std::min<uint32_t>((rQ8 + 128U) >> 8, 255U),
+    (uint8_t)std::min<uint32_t>((gQ8 + 128U) >> 8, 255U),
+    (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U),
+    (uint8_t)std::min<uint32_t>((wQ8 + 128U) >> 8, 255U));
+
+  if (applyGamma) {
+    rQ8 = applyGammaQ8(rQ8);
+    gQ8 = applyGammaQ8(gQ8);
+    bQ8 = applyGammaQ8(bQ8);
+    wQ8 = applyGammaQ8(wQ8);
+  }
+  encodePixelQ8(pix, globalPix, rQ8, gQ8, bQ8, wQ8, cRaw);
 }
 
 // returns lossly restored color from bus
@@ -1764,6 +1936,20 @@ void IRAM_ATTR BusManager::setPixelColor(unsigned pix, uint32_t c) {
     if (!bus->containsPixel(pix)) continue;
     bus->setPixelColor(pix - bus->getStart(), c);
   }
+}
+
+void IRAM_ATTR BusManager::setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8) {
+  for (auto &bus : busses) {
+    if (!bus->containsPixel(pix)) continue;
+    bus->setPixelColorQ8(pix - bus->getStart(), rQ8, gQ8, bQ8, wQ8);
+  }
+}
+
+bool BusManager::needsRealtimeDitherRefresh(bool hasSubLsbInput) {
+  for (const auto &bus : busses) {
+    if (bus->needsRealtimeDitherRefresh(hasSubLsbInput)) return true;
+  }
+  return false;
 }
 
 void BusManager::setSegmentCCT(int16_t cct, bool allowWBCorrection) {

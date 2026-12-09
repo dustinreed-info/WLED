@@ -253,7 +253,7 @@ public:
     for (uint8_t i = 0; i < logicalChannels; ++i) {
       const uint8_t inverted = (uint8_t)(0u - ((_invertMask >> i) & 1u));
       uint8_t value = pixel[i] ^ inverted;
-      value = (uint8_t)((((uint16_t)value) * scale) >> 8);
+      value = (uint8_t)((((uint16_t)value) * scale + 128U) >> 8);
       pixel[i] = value ^ inverted;
     }
   }
@@ -472,7 +472,7 @@ public:
       if (!_encoder.hasInvertedChannels()) {
         const size_t pixelBytes = (size_t)_numPixels * bytesPerPixel;
         for (size_t i = 0; i < pixelBytes; i++) {
-          _pixelData[i] = ((uint16_t)(_pixelData[i]) * scale) >> 8;
+          _pixelData[i] = (uint8_t)(((uint16_t)(_pixelData[i]) * scale + 128U) >> 8);
         }
         return;
       }

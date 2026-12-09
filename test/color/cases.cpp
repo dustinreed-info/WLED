@@ -1,0 +1,241 @@
+#define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while(0)
+
+static void resetColorState(BusDigital &bus) {
+  bus = BusDigital{};
+  bus._busPtr = &bus._fakeBus;
+  Bus::_gAWM = AW_GLOBAL_DISABLED;
+  Bus::_cct = -1;
+  Bus::_cctBlend = 0;
+  BusManager::_useABL = false;
+  applyGamma = false;
+  gammaCorrectVal = 2.2f;
+  realtimeMode = REALTIME_MODE_INACTIVE;
+  realtimeOverride = REALTIME_OVERRIDE_NONE;
+  realtimeHasWhite = false;
+  fakeMicros = 100000U;
+  WLEDGamma::calcGammaTable(2.2f);
+}
+
+int main() {
+  std::cout << std::unitbuf;
+  std::vector<std::pair<std::string, std::function<void()>>> cases;
+
+  cases.push_back({"WLEDGamma::gammaT16 has exact endpoints, monotonicity, and sub-LSB dark resolution", [] {
+    WLEDGamma::calcGammaTable(2.2f);
+    CHECK(WLEDGamma::rawGamma16(0) == 0);
+    CHECK(WLEDGamma::rawGamma16(255) == 255U * 256U);
+    for (int i = 1; i < 256; i++) {
+      CHECK(WLEDGamma::rawGamma16(i) >= WLEDGamma::rawGamma16(i - 1));
+    }
+    // Dark toe values 1..10 have distinct non-zero Q8.8 steps instead of collapsing to 0
+    CHECK(WLEDGamma::rawGamma16(5) > 0 && WLEDGamma::rawGamma16(5) < 256);
+    CHECK(WLEDGamma::rawGamma16(10) > WLEDGamma::rawGamma16(5));
+  }});
+
+  cases.push_back({"dimmed non-dithered shadows round to nearest instead of crushing dark hues", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    bus._bri16 = 128U << 8; // ~50.2%
+    bus._ditherBits = 0;
+    // Warm dark shadow (3,2,1): old truncating color_fade gave yellow (1,1,0); Q8.8 rounding preserves warm (2,1,1)
+    bus.setPixelColor(0, RGBW32(3, 2, 1, 0));
+    const uint32_t out = bus._fakeBus.pixels[0];
+    CHECK(R(out) == 2 && G(out) == 1 && B(out) == 1 && W(out) == 0);
+  }});
+
+  cases.push_back({"3-bit and 2-bit ordered dithering have zero DC bias and no near-black flash", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+
+    // 3-bit dither across all 8 phases for exact fractional steps (0/8..8/8) and near-black frac=1
+    bus._ditherBits = 3;
+    // frac = 1/256 (q8 = 1): old uncentered {0,128,...} flashed 1/8 = 12.5%; centered {16,...} stays 0!
+    unsigned sumNearBlack = 0;
+    for (int f = 0; f < 8; f++) {
+      bus._ditherPhase = f;
+      bus.setPixelColorQ8(0, 1, 0, 0, 0);
+      sumNearBlack += R(bus._fakeBus.pixels[0]);
+    }
+    CHECK(sumNearBlack == 0);
+
+    // Exact 50% (q8 = 128) -> 4 of 8 frames = 0.500
+    unsigned sumHalf = 0;
+    for (int f = 0; f < 8; f++) {
+      bus._ditherPhase = f;
+      bus.setPixelColorQ8(0, 128, 0, 0, 0);
+      sumHalf += R(bus._fakeBus.pixels[0]);
+    }
+    CHECK(sumHalf == 4);
+
+    // Average error across all 256 fractional values (0..255) must be near zero (< 0.005 LSB)
+    double signedErrSum = 0.0;
+    for (uint16_t frac = 0; frac < 256; frac++) {
+      unsigned hits = 0;
+      for (int f = 0; f < 8; f++) {
+        bus._ditherPhase = f;
+        bus.setPixelColorQ8(0, frac, 0, 0, 0);
+        hits += R(bus._fakeBus.pixels[0]);
+      }
+      signedErrSum += (hits / 8.0) - (frac / 256.0);
+    }
+    CHECK(std::fabs(signedErrSum / 256.0) < 0.005);
+
+    // 2-bit dither (4 phases): exact 25%, 50%, 75%
+    bus._ditherBits = 2;
+    for (int target : {1, 2, 3}) {
+      unsigned hits = 0;
+      for (int f = 0; f < 4; f++) {
+        bus._ditherPhase = f;
+        bus.setPixelColorQ8(0, target * 64, 0, 0, 0);
+        hits += R(bus._fakeBus.pixels[0]);
+      }
+      CHECK((int)hits == target);
+    }
+  }});
+
+  cases.push_back({"SK6812 AUTO_ACCURATE runs in Q8.8 before dithering with exact average and no W/RGB flicker", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_AUTO_ACCURATE;
+    bus._bri16 = 64U << 8; // 25.1%
+    bus._ditherBits = 3;
+    // Slightly warm dark gray (12, 11, 10) at 25% -> linear Q8.8 ≈ (3.01, 2.76, 2.51)
+    // Pre-dither Q8.8 auto-white -> W ≈ 2.51, residual R ≈ 0.50, G ≈ 0.25, B = 0
+    double avgR = 0, avgG = 0, avgB = 0, avgW = 0;
+    for (int f = 0; f < 8; f++) {
+      bus._ditherPhase = f;
+      bus.setPixelColor(0, RGBW32(12, 11, 10, 0));
+      const uint32_t out = bus._fakeBus.pixels[0];
+      CHECK(B(out) == 0); // residual B stays cleanly 0 on every frame
+      CHECK(W(out) == 2 || W(out) == 3); // W never drops below 2
+      avgR += R(out); avgG += G(out); avgB += B(out); avgW += W(out);
+    }
+    avgR /= 8.0; avgG /= 8.0; avgB /= 8.0; avgW /= 8.0;
+    // Total emitted light (RGB + W) matches exact dimmed (12,11,10) * 64/255 = (3.01, 2.76, 2.51)
+    CHECK(std::fabs((avgR + avgW) - 3.01) < 0.15);
+    CHECK(std::fabs((avgG + avgW) - 2.76) < 0.15);
+    CHECK(std::fabs((avgB + avgW) - 2.51) < 0.15);
+  }});
+
+  cases.push_back({"4-channel realtime RGBW stream bypasses autoWhiteCalc even when bus is AUTO_ACCURATE", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_AUTO_ACCURATE;
+    realtimeMode = REALTIME_MODE_DDP;
+    realtimeHasWhite = true;
+    // HyperHDR ICE RGBW calibrated pixel (R=10, G=12, B=8, W=40) must pass through untouched at bri=255
+    bus.setPixelColor(0, RGBW32(10, 12, 8, 40));
+    CHECK(bus._fakeBus.pixels[0] == RGBW32(10, 12, 8, 40));
+    // When dimmed to 50%, still preserves all 4 channels proportionally without re-extracting W
+    bus._bri16 = 128U << 8;
+    bus._ditherBits = 0;
+    bus.setPixelColor(0, RGBW32(10, 12, 8, 40));
+    const uint32_t dim = bus._fakeBus.pixels[0];
+    CHECK(R(dim) == 5 && G(dim) == 6 && B(dim) == 4 && W(dim) == 20);
+    // Switching back to 3ch RGB re-enables AUTO_ACCURATE
+    realtimeHasWhite = false;
+    bus._bri16 = 255U << 8;
+    bus.setPixelColor(0, RGBW32(10, 12, 8, 0));
+    CHECK(bus._fakeBus.pixels[0] == RGBW32(2, 4, 0, 8));
+  }});
+
+  cases.push_back({"linear Kelvin WB applies identical physical tint whether applyGamma is ON or OFF", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    Bus::_cct = 3500; // warm 3500K white balance
+    bus._ditherBits = 0;
+
+    // Linear input (HyperHDR arlsDisableGammaCorrection ON -> applyGamma=false)
+    applyGamma = false;
+    bus.setPixelColor(0, RGBW32(255, 255, 255, 0));
+    const uint32_t linOut = bus._fakeBus.pixels[0];
+
+    // sRGB input (standalone WLED -> applyGamma=true)
+    applyGamma = true;
+    bus.setPixelColor(0, RGBW32(255, 255, 255, 0));
+    const uint32_t gamOut = bus._fakeBus.pixels[0];
+
+    CHECK(linOut == gamOut);
+    // At 3500K, linear blue must be much lower than sRGB blue (~0.35 * 255 ≈ 88, not ~157)
+    CHECK(R(linOut) == 255 && B(linOut) < 110);
+  }});
+
+  cases.push_back({"applyGamma + dimming scales linearly in Q8.8 without toe distortion", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    applyGamma = true;
+    bus._ditherBits = 3;
+    bus._bri16 = 128U << 8; // 50.2%
+    // sRGB 128 at gamma 2.2 -> linear ~55.5 -> dimmed 50.2% -> ~27.8
+    double avg = 0;
+    for (int f = 0; f < 8; f++) {
+      bus._ditherPhase = f;
+      bus.setPixelColor(0, RGBW32(128, 128, 128, 0));
+      avg += R(bus._fakeBus.pixels[0]);
+    }
+    avg /= 8.0;
+    const double expected = (WLEDGamma::rawGamma16(128) / 256.0) * (128.0 / 255.0);
+    CHECK(std::fabs(avg - expected) < 0.2);
+  }});
+
+  cases.push_back({"WS2805 CCT Q8.8 split preserves ww+cw <= w rounding invariant", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._type = TYPE_WS2805;
+    bus._hasCCT = true;
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    Bus::_cct = 127; // 50:50 split
+    bus._ditherBits = 0;
+    for (int w : {1, 2, 3, 13, 128, 255}) {
+      uint16_t wwQ8 = 0, cwQ8 = 0;
+      Bus::calculateCCTQ8((uint16_t)w << 8, 0, 127, wwQ8, cwQ8);
+      CctPixel c = Bus::calculateCCT(RGBW32(0, 0, 0, w), 127);
+      CHECK(c.ww + c.cw == w);
+    }
+  }});
+
+  cases.push_back({"adaptive _ditherBits switches cleanly across 3-bit, 2-bit, and hysteresis-guarded off", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._lastShowUs = 100000U;
+    fakeMicros = 108000U; bus.show(); CHECK(bus._ditherBits == 3); // 8.0ms (125 FPS) -> 3-bit
+    fakeMicros = 119000U; bus.show(); CHECK(bus._ditherBits == 2); // 11.0ms (91 FPS) -> 2-bit
+    fakeMicros = 139000U; bus.show(); CHECK(bus._ditherBits == 2); // single 20ms spike -> hysteresis holds 2-bit
+    fakeMicros = 159000U; bus.show(); CHECK(bus._ditherBits == 0); // 2nd consecutive slow frame -> cleanly off
+    fakeMicros = 167000U; bus.show(); CHECK(bus._ditherBits == 3); // recovers immediately at 8ms
+  }});
+
+  cases.push_back({"needsRealtimeDitherRefresh respects wire-time budget and fractional work", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._frameTimeUs = 7880; // ~200 SK6812 LEDs
+    CHECK(!bus.needsRealtimeDitherRefresh(false)); // bri=255, !gamma, !WB, 8-bit -> no extra refreshes
+    CHECK(bus.needsRealtimeDitherRefresh(true));   // 16-bit RGB48 input -> needs dither refresh
+    bus._bri16 = 128U << 8;
+    CHECK(bus.needsRealtimeDitherRefresh(false));  // dimmed -> needs dither refresh
+    bus._frameTimeUs = 14000; // ~360 SK6812 LEDs (too slow for flicker-free dither)
+    CHECK(!bus.needsRealtimeDitherRefresh(true));
+  }});
+
+  cases.push_back({"ABL scalePixel8Bit rounds instead of crushing dark shadows", [] {
+    TestColorEncoder enc;
+    uint8_t px[4] = {1, 2, 3, 0};
+    enc.scalePixel8Bit(px, 129); // ~50% ABL (newBri=128 -> scale=129)
+    // Old truncating gave {0, 1, 1, 0}; rounded gives {1, 1, 2, 0} and keeps 0 exact
+    CHECK(px[0] == 1 && px[1] == 1 && px[2] == 2 && px[3] == 0);
+    uint8_t zero[4] = {255, 128, 1, 64};
+    enc.scalePixel8Bit(zero, 0);
+    CHECK(zero[0] == 0 && zero[1] == 0 && zero[2] == 0 && zero[3] == 0);
+    uint8_t maxv[4] = {255, 255, 255, 255};
+    enc.scalePixel8Bit(maxv, 255); // newBri=254 -> scale=255, must not overflow uint8_t
+    CHECK(maxv[0] == 254 && maxv[1] == 254 && maxv[2] == 254 && maxv[3] == 254);
+  }});
+
+  unsigned failures = 0;
+  for (const auto& entry : cases) {
+    try {
+      entry.second();
+      std::cout << "PASS " << entry.first << '\n';
+    } catch (const std::exception& e) {
+      failures++;
+      std::cout << "FAIL " << entry.first << ": " << e.what() << '\n';
+    }
+  }
+  std::cout << (cases.size() - failures) << '/' << cases.size() << " color cases passed\n";
+  return failures ? 1 : 0;
+}

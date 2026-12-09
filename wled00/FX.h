@@ -867,6 +867,8 @@ class WS2812FX {
       // true private variables
       _pixels(nullptr),
       _pixelCCT(nullptr),
+      _realtimeRgb16(nullptr),
+      _realtimeRgb16Len(0),
       _suspend(false),
       _brightness16(DEFAULT_BRIGHTNESS << 8),
       _length(DEFAULT_LED_COUNT),
@@ -896,6 +898,7 @@ class WS2812FX {
     ~WS2812FX() {
       p_free(_pixels);
       p_free(_pixelCCT); // just in case
+      p_free(_realtimeRgb16);
       d_free(customMappingTable);
       _mode.clear();
       _modeData.clear();
@@ -936,6 +939,9 @@ class WS2812FX {
     }
 
     void setRealtimePixelColor(unsigned i, uint32_t c);
+    void setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8);
+    void clearRealtimeRgb16();
+    inline bool hasRealtimeRgb16() const { return _realtimeRgb16 != nullptr; }
     inline void setPixelColor(unsigned n, uint32_t c) const   {
       #ifdef WLED_DISABLE_GLOBAL_PIXELBUFFER
       n = getMappedPixelIndex(n); if (n < getLengthTotal()) BusManager::setPixelColor(n, c);
@@ -1078,6 +1084,8 @@ class WS2812FX {
   private:
     uint32_t *_pixels;
     uint8_t  *_pixelCCT;
+    uint16_t *_realtimeRgb16;
+    uint16_t  _realtimeRgb16Len;
     std::vector<Segment> _segments;
 
     volatile bool _suspend;

@@ -45,6 +45,13 @@ class WLEDGamma {
     [[gnu::hot]] static uint32_t inverseGamma32(uint32_t color);    // apply inverse Gamma to RGBW32 color
     static void calcGammaTable(float gamma);                        // re-calculates & fills gamma tables
     static inline uint8_t rawGamma8(uint8_t val) { return gammaT[val]; }            // get value from Gamma table
+    static inline uint16_t rawGamma16(uint8_t val) {                                // get Q8.8 value (0..65280) from Gamma table
+    #ifndef ESP8266
+      return gammaT16[val];
+    #else
+      return (uint16_t)gammaT[val] << 8;
+    #endif
+    }
     static inline uint8_t rawInverseGamma8(uint8_t val) { return gammaT_inv[val]; } // get value from inverse Gamma table
     static inline uint32_t Correct32(uint32_t color) {                              // apply Gamma to RGBW32 color
       return RGBW32(gammaT[R(color)], gammaT[G(color)], gammaT[B(color)], gammaT[W(color)]);
@@ -52,9 +59,13 @@ class WLEDGamma {
   private:
     static uint8_t gammaT[];
     static uint8_t gammaT_inv[];
+  #ifndef ESP8266
+    static uint16_t gammaT16[];
+  #endif
 };
 #define gamma32(c) WLEDGamma::Correct32(c)
 #define gamma8(c)  WLEDGamma::rawGamma8(c)
+#define gamma16(c) WLEDGamma::rawGamma16(c)
 #define gamma32inv(c) WLEDGamma::inverseGamma32(c)
 #define gamma8inv(c)  WLEDGamma::rawInverseGamma8(c)
 [[gnu::hot, gnu::pure]] uint32_t color_blend(uint32_t c1, uint32_t c2 , uint8_t blend);
@@ -93,6 +104,7 @@ void colorRGBtoXY(const byte* rgb, float* xy); // only defined if huesync disabl
 void colorFromDecOrHexString(byte* rgb, const char* in);
 bool colorFromHexString(byte* rgb, const char* in);
 uint32_t colorBalanceFromKelvin(uint16_t kelvin, uint32_t rgb);
+void getKelvinBalanceLinearQ16(uint16_t kelvin, uint16_t gains[3]);
 uint16_t approximateKelvinFromRGB(uint32_t rgb);
 void setRandomColor(byte* rgb);
 

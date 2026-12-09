@@ -55,8 +55,11 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
     ['inline uint32_t getPixelColorNoMap(', 'uint32_t WS2812FX::getPixelColorNoMap(']
   ]) source += extract(stripHeader, signature).replace(signature, qualified) + '\n';
   source += extract(fx, 'void WS2812FX::setRealtimePixelColor(') + '\n';
+  source += extract(fx, 'void WS2812FX::setRealtimePixelColorQ8(') + '\n';
+  source += extract(fx, 'void WS2812FX::clearRealtimeRgb16(') + '\n';
   source += extract(fx, 'uint32_t WS2812FX::getRealtimePixelColor(') + '\n';
-  source += udp.split('\n').filter(line => /^(?:#define MAX_REALTIME_FADE_|enum class RealtimeFadeDir|static (?:RealtimeFadeDir|uint(?:32|16)_t) realtimeFade)/.test(line)).join('\n') + '\n';
+  source += udp.split('\n').filter(line => /^(?:#define MAX_REALTIME_FADE_|enum class RealtimeFadeDir|static (?:RealtimeFadeDir|uint(?:32|16)_t) (?:realtimeFade|lastRealtimePacketShowMs))/.test(line)).join('\n') + '\n';
+  source += extract(udp, 'static inline uint16_t realtimeTargetBri16(') + '\n';
   source += extract(udp, 'void realtimeLock(') + '\n';
   source += extract(udp, 'void exitRealtime(') + '\n';
   const maintenanceStart = udp.indexOf('  // Advance smooth wake-in ramp', udp.indexOf('void handleNotifications('));
@@ -65,6 +68,7 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
   source += 'static void checkRealtimeMaintenance() {\n' + udp.slice(maintenanceStart, maintenanceEnd) + '}\n';
   if (udp.includes('static bool mapRealtimePixel(')) source += extract(udp, 'static bool mapRealtimePixel(') + '\n';
   source += extract(udp, 'void setRealtimePixel(') + '\n';
+  source += extract(udp, 'void setRealtimePixel16(') + '\n';
   if (udp.includes('uint32_t getRealtimePixel(')) source += extract(udp, 'uint32_t getRealtimePixel(') + '\n';
   source += ddp.split('\n').filter(line => /^static uint32_t ddp(?:PacketsRx|DroppedSeq|MaxGapMs|LastRxMs)/.test(line)).join('\n') + '\n';
   source += extract(ddp, 'static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {') + '\n';

@@ -593,6 +593,53 @@ static inline float maxf(float v, float w)
   return v;
 }
 
+namespace {
+struct GammaCurve {
+  // generate gamma curves with a "linear toe" for better low end colors
+  static constexpr float SRGB_BLACK = 0.0009f; // lower black level means shorter toe (0 is what WLED 16.0 used, 0.003 = sRGB but it does not look good)
+
+  float g = 1.0f, ginv = 1.0f;
+  float b = 0.0f, c = 0.0f;
+  float c1 = 1.0f;
+  float k = 1.0f, kinv = 1.0f;
+
+  explicit GammaCurve(float gamma) {
+    setup(gamma);
+  }
+
+  // setup constants so the exp. curve & toe generate a continuous function with a continuouse derivative
+  void setup(float gamma) {
+    // note: gamma must be > 0, this is ensured in set.cpp and cfg.cpp
+    g = gamma;
+    ginv = 1.0f / gamma;
+    const float t = powf(SRGB_BLACK, ginv);
+    b = t / (g - t * (g - 1.0f)); // horizontal coordinate of transition point
+    c = b * (g - 1.0f);           // horizontal offset for exponential part
+    c1 = 1.0f + c;                // factor for exponential normalisation (so curve ends at 1.0)
+    k = SRGB_BLACK / b;           // slope for linear toe
+    kinv = b / SRGB_BLACK;        // inverse slope for linear toe
+  }
+
+  float decode(float x) const {
+    return (x <= b) ? x * k : powf((x + c) / c1, g); // decode sRGB to linear RGB
+  }
+
+  float encode(float y) const {
+    return (y <= SRGB_BLACK) ? y * kinv : c1 * powf(y, ginv) - c; // encode sRGB from linear RGB
+  }
+
+  void fillTables(uint8_t *dec, uint8_t *enc, uint16_t *dec16 = nullptr) const {
+    for (int i = 0; i < 256; i++) {
+      const float x = (float)i * (1.0f / 255.0f);
+      const float d = decode(x);
+      dec[i] = (uint8_t)(d * 255.0f + 0.5f);
+      if (dec16) dec16[i] = (uint16_t)(d * (255.0f * 256.0f) + 0.5f);
+      if (enc) enc[i] = (uint8_t)(encode(x) * 255.0f + 0.5f);
+    }
+  }
+};
+}
+
 // adjust RGB values based on color temperature in K (range [2800-10200]) (https://en.wikipedia.org/wiki/Color_balance)
 // called from bus manager when color correction is enabled!
 uint32_t colorBalanceFromKelvin(uint16_t kelvin, uint32_t rgb)
@@ -603,11 +650,37 @@ uint32_t colorBalanceFromKelvin(uint16_t kelvin, uint32_t rgb)
   if (lastKelvin != kelvin) colorKtoRGB(kelvin, correctionRGB);  // convert Kelvin to RGB
   lastKelvin = kelvin;
   byte rgbw[4];
-  rgbw[0] = ((uint16_t) correctionRGB[0] * R(rgb)) /255; // correct R
-  rgbw[1] = ((uint16_t) correctionRGB[1] * G(rgb)) /255; // correct G
-  rgbw[2] = ((uint16_t) correctionRGB[2] * B(rgb)) /255; // correct B
+  rgbw[0] = ((uint16_t) correctionRGB[0] * R(rgb) + 127U) / 255U; // correct R (rounded)
+  rgbw[1] = ((uint16_t) correctionRGB[1] * G(rgb) + 127U) / 255U; // correct G (rounded)
+  rgbw[2] = ((uint16_t) correctionRGB[2] * B(rgb) + 127U) / 255U; // correct B (rounded)
   rgbw[3] =                                W(rgb);
   return RGBW32(rgbw[0],rgbw[1],rgbw[2],rgbw[3]);
+}
+
+// Cached linear-light Q16 white balance gains (0..65535) converted from sRGB colorKtoRGB().
+// Applies consistent Kelvin shifts regardless of whether color gamma is handled in WLED or upstream.
+void getKelvinBalanceLinearQ16(uint16_t kelvin, uint16_t gains[3])
+{
+  static uint16_t cachedGains[3] = {65535U, 65535U, 65535U};
+  static uint16_t lastKelvin = 0;
+  static float lastGamma = 0.0f;
+  const float wbGamma = (gammaCorrectVal > 1.0f) ? gammaCorrectVal : 2.2f;
+  if (lastKelvin != kelvin || lastGamma != wbGamma) {
+    byte correctionRGB[4] = {0, 0, 0, 0};
+    colorKtoRGB(kelvin, correctionRGB);
+    const GammaCurve curve(wbGamma);
+    for (uint_fast8_t i = 0; i < 3; i++) {
+      const float lin = curve.decode((float)correctionRGB[i] * (1.0f / 255.0f));
+      uint32_t q16 = (uint32_t)(lin * 65535.0f + 0.5f);
+      if (q16 > 65535U) q16 = 65535U;
+      cachedGains[i] = static_cast<uint16_t>(q16);
+    }
+    lastKelvin = kelvin;
+    lastGamma = wbGamma;
+  }
+  gains[0] = cachedGains[0];
+  gains[1] = cachedGains[1];
+  gains[2] = cachedGains[2];
 }
 
 //approximates a Kelvin color temperature from an RGB color.
@@ -649,60 +722,22 @@ uint16_t approximateKelvinFromRGB(uint32_t rgb) {
   }
 }
 
-namespace {
-struct GammaCurve {
-  // generate gamma curves with a "linear toe" for better low end colors
-  static constexpr float SRGB_BLACK = 0.0009f; // lower black level means shorter toe (0 is what WLED 16.0 used, 0.003 = sRGB but it does not look good)
-
-  float g = 1.0f, ginv = 1.0f;
-  float b = 0.0f, c = 0.0f;
-  float c1 = 1.0f;
-  float k = 1.0f, kinv = 1.0f;
-
-  explicit GammaCurve(float gamma) {
-    setup(gamma);
-  }
-
-  // setup constants so the exp. curve & toe generate a continuous function with a continuouse derivative
-  void setup(float gamma) {
-    // note: gamma must be > 0, this is ensured in set.cpp and cfg.cpp
-    g = gamma;
-    ginv = 1.0f / gamma;
-    const float t = powf(SRGB_BLACK, ginv);
-    b = t / (g - t * (g - 1.0f)); // horizontal coordinate of transition point
-    c = b * (g - 1.0f);           // horizontal offset for exponential part
-    c1 = 1.0f + c;                // factor for exponential normalisation (so curve ends at 1.0)
-    k = SRGB_BLACK / b;           // slope for linear toe
-    kinv = b / SRGB_BLACK;        // inverse slope for linear toe
-  }
-
-  float decode(float x) const {
-    return (x <= b) ? x * k : powf((x + c) / c1, g); // decode sRGB to linear RGB
-  }
-
-  float encode(float y) const {
-    return (y <= SRGB_BLACK) ? y * kinv : c1 * powf(y, ginv) - c; // encode sRGB from linear RGB
-  }
-
-  void fillTables(uint8_t *dec, uint8_t *enc) const {
-    for (int i = 0; i < 256; i++) {
-      const float x = (float)i * (1.0f / 255.0f);
-      dec[i] = (uint8_t)(decode(x) * 255.0f + 0.5f);
-      if (enc) enc[i] = (uint8_t)(encode(x) * 255.0f + 0.5f);
-    }
-  }
-};
-}
-
 // gamma lookup tables used for color correction (filled on 1st use (cfg.cpp & set.cpp), updated in BusManager::updateGammaUse())
 uint8_t WLEDGamma::gammaT[256];
 uint8_t WLEDGamma::gammaT_inv[256];
+#ifndef ESP8266
+uint16_t WLEDGamma::gammaT16[256];
+#endif
 
 // re-calculates & fills gamma tables
 void WLEDGamma::calcGammaTable(float gamma)
 {
   const GammaCurve curve(gamma);
-  curve.fillTables(gammaT, gammaT_inv);
+#ifndef ESP8266
+  curve.fillTables(gammaT, gammaT_inv, gammaT16);
+#else
+  curve.fillTables(gammaT, gammaT_inv, nullptr);
+#endif
 }
 
 uint32_t WLEDGamma::inverseGamma32(uint32_t color)
