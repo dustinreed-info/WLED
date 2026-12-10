@@ -186,10 +186,10 @@ BusDigital::BusDigital(const BusConfig &bc)
 , _skip(bc.skipAmount) //sacrificial pixels
 , _colorOrder(bc.colorOrder)
 , _protocolType(bc.type)
+, _driverType(bc.driverType) // Store driver preference (0=RMT, 1=I2S)
 , _milliAmpsPerLed(bc.milliAmpsPerLed)
 , _milliAmpsMax(bc.milliAmpsMax)
 , _milliAmpsLimit(0)
-, _driverType(bc.driverType) // Store driver preference (0=RMT, 1=I2S)
 , _busPtr(nullptr)
 , _channels(bc.channels) // configured layout as passed (user-entered values when custom)
 {
@@ -406,16 +406,23 @@ void BusDigital::show() {
   const uint32_t dtUs = nowUs - _lastShowUs;
   _lastShowUs = nowUs;
   // Adaptive unbiased ordered temporal dithering for high-FPS 8-bit software-dimmed buses (standalone & realtime):
-  //   >= ~114 FPS (<= 8.8 ms): 3-bit (8-phase, 11-bit effective)
-  //   ~80-113 FPS (<= 12.5 ms): 2-bit (4-phase, 10-bit effective)
+  //   >= ~109 FPS (<= 9.2 ms): 3-bit (8-phase, 11-bit effective)
+  //   ~80-108 FPS (<= 12.5 ms): 2-bit (4-phase, 10-bit effective); holds 3-bit across single-frame WiFi jitter spikes
   //   < ~80 FPS: round-to-nearest after 2 consecutive slow frames (hysteresis against single-frame WiFi spikes)
   if (_isSoftwareDimmed && dtUs > 0) {
-    if (dtUs <= 8800U) {
+    if (dtUs <= 9200U) {
       _ditherBits = 3;
       _slowFrameCount = 0;
     } else if (dtUs <= 12500U) {
-      _ditherBits = 2;
-      _slowFrameCount = 0;
+      if (_ditherBits == 3) {
+        if (++_slowFrameCount >= 2U) {
+          _ditherBits = 2;
+          _slowFrameCount = 0;
+        }
+      } else {
+        _ditherBits = 2;
+        _slowFrameCount = 0;
+      }
     } else if (++_slowFrameCount >= 2U) {
       _ditherBits = 0;
       _slowFrameCount = 2U;

@@ -432,6 +432,9 @@ static uint16_t realtimeFadeFromBri16 = 0;
 static uint16_t realtimeFadeToBri16 = 0;
 static uint16_t realtimeFadeCurrBri16 = 0;
 static uint32_t lastRealtimePacketShowMs = 0;
+#ifdef ARDUINO_ARCH_ESP32
+static bool realtimeWifiSleepOverridden = false;
+#endif
 
 static inline uint16_t realtimeTargetBri16() {
   return arlsForceMaxBri ? (255U << 8) : (briT16 ? briT16 : (uint16_t(briLast) << 8));
@@ -527,6 +530,12 @@ void exitRealtime() {
     BusManager::updateGammaUse();
     strip.setBrightness(bri, true);
     realtimeIP[0] = 0;
+#ifdef ARDUINO_ARCH_ESP32
+    if (realtimeWifiSleepOverridden) {
+      WiFi.setSleep(!noWifiSleep);
+      realtimeWifiSleepOverridden = false;
+    }
+#endif
   }
   if (useMainSegmentOnly) { // unfreeze live segment again
     strip.getMainSegment().freeze = false;
@@ -581,6 +590,19 @@ void handleNotifications()
   if(udpConnected && (notificationCount < udpNumRetries) && ((millis()-notificationSentTime) > 250)){
     notify(notificationSentCallMode,true);
   }
+
+  // Temporarily disable ESP32 WiFi modem sleep during active realtime streams to prevent DTIM latency spikes,
+  // restoring the user's configured sleep setting as soon as realtime ends or is overridden.
+#ifdef ARDUINO_ARCH_ESP32
+  const bool wantNoWifiSleep = (realtimeMode && !realtimeOverride && !noWifiSleep);
+  if (wantNoWifiSleep && !realtimeWifiSleepOverridden) {
+    WiFi.setSleep(false);
+    realtimeWifiSleepOverridden = true;
+  } else if (!wantNoWifiSleep && realtimeWifiSleepOverridden) {
+    WiFi.setSleep(!noWifiSleep);
+    realtimeWifiSleepOverridden = false;
+  }
+#endif
 
   // Advance smooth wake-in ramp while realtime frames are arriving.
   if (realtimeFadeDir == RealtimeFadeDir::In && realtimeMode) {

@@ -194,11 +194,12 @@ int main() {
   cases.push_back({"adaptive _ditherBits switches cleanly across 3-bit, 2-bit, and hysteresis-guarded off", [] {
     BusDigital bus; resetColorState(bus);
     bus._lastShowUs = 100000U;
-    fakeMicros = 108000U; bus.show(); CHECK(bus._ditherBits == 3); // 8.0ms (125 FPS) -> 3-bit
-    fakeMicros = 119000U; bus.show(); CHECK(bus._ditherBits == 2); // 11.0ms (91 FPS) -> 2-bit
-    fakeMicros = 139000U; bus.show(); CHECK(bus._ditherBits == 2); // single 20ms spike -> hysteresis holds 2-bit
-    fakeMicros = 159000U; bus.show(); CHECK(bus._ditherBits == 0); // 2nd consecutive slow frame -> cleanly off
-    fakeMicros = 167000U; bus.show(); CHECK(bus._ditherBits == 3); // recovers immediately at 8ms
+    fakeMicros = 108600U; bus.show(); CHECK(bus._ditherBits == 3); // 8.6ms (~116 FPS) -> 3-bit
+    fakeMicros = 118100U; bus.show(); CHECK(bus._ditherBits == 3); // single 9.5ms WiFi jitter spike -> holds 3-bit
+    fakeMicros = 129100U; bus.show(); CHECK(bus._ditherBits == 2); // 2nd consecutive 11.0ms (~91 FPS) -> cleanly 2-bit
+    fakeMicros = 149100U; bus.show(); CHECK(bus._ditherBits == 2); // single 20ms spike -> hysteresis holds 2-bit
+    fakeMicros = 169100U; bus.show(); CHECK(bus._ditherBits == 0); // 2nd consecutive slow frame -> cleanly off
+    fakeMicros = 177100U; bus.show(); CHECK(bus._ditherBits == 3); // recovers immediately at 8.0ms
   }});
 
   cases.push_back({"needsRealtimeDitherRefresh respects wire-time budget and fractional work", [] {
