@@ -226,6 +226,65 @@ int main() {
     CHECK(maxv[0] == 254 && maxv[1] == 254 && maxv[2] == 254 && maxv[3] == 254);
   }});
 
+  cases.push_back({"XOR spatial + inter-channel anti-phase dithering eliminates traveling waves and cuts luminance flicker", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    realtimeMode = REALTIME_MODE_DDP;
+    realtimeHasWhite = true;
+
+    for (uint8_t bits : {uint8_t(3), uint8_t(2)}) {
+      bus._ditherBits = bits;
+      const int phases = (bits == 3) ? 8 : 4;
+      // 1. Exact temporal mean = 0.500 on every channel (R, G, B, W) for every pixel index 0..7
+      for (unsigned pix = 0; pix < 8; pix++) {
+        unsigned sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+        for (int f = 0; f < phases; f++) {
+          bus._ditherPhase = f;
+          bus.setPixelColorQ8(pix, 128, 128, 128, 128);
+          const uint32_t out = bus._fakeBus.pixels[pix];
+          // Inter-channel anti-phase: R and G are strictly opposite at 50% (never both 0 or both 1 -> never blinks black<->white)
+          CHECK(R(out) != G(out));
+          CHECK(B(out) != W(out));
+          sumR += R(out); sumG += G(out); sumB += B(out); sumW += W(out);
+        }
+        CHECK((int)sumR == phases / 2 && (int)sumG == phases / 2 && (int)sumB == phases / 2 && (int)sumW == phases / 2);
+      }
+      // 2. Spatial anti-phase: every consecutive pair (2k, 2k+1) has exact constant sum = 1 on EVERY frame (zero traveling wave!)
+      for (int f = 0; f < phases; f++) {
+        bus._ditherPhase = f;
+        for (unsigned pix = 0; pix < 8; pix++) bus.setPixelColorQ8(pix, 128, 128, 128, 128);
+        for (unsigned pair = 0; pair < 8; pair += 2) {
+          const uint32_t a = bus._fakeBus.pixels[pair];
+          const uint32_t b = bus._fakeBus.pixels[pair + 1];
+          CHECK(R(a) + R(b) == 1 && G(a) + G(b) == 1 && B(a) + B(b) == 1 && W(a) + W(b) == 1);
+        }
+      }
+    }
+  }});
+
+  cases.push_back({"16-bit DDP RGBW64 passes through setPixelColorQ8 with dimming and anti-phase W dithering", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_AUTO_ACCURATE;
+    realtimeMode = REALTIME_MODE_DDP;
+    realtimeHasWhite = true;
+    bus._bri16 = 128U << 8; // ~50.2%
+    bus._ditherBits = 3;
+    // Input Q8.8: R=10.5 (2688), G=12.25 (3136), B=8.75 (2240), W=40.5 (10368)
+    // Must bypass AUTO_ACCURATE and preserve exact dimmed ratios across all 4 channels
+    double sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+    for (int f = 0; f < 8; f++) {
+      bus._ditherPhase = f;
+      bus.setPixelColorQ8(0, 2688, 3136, 2240, 10368);
+      const uint32_t out = bus._fakeBus.pixels[0];
+      sumR += R(out); sumG += G(out); sumB += B(out); sumW += W(out);
+    }
+    const double scale = ((128U << 8) + 128U) / 65536.0;
+    CHECK(std::fabs(sumR / 8.0 - 10.5 * scale) < 0.15);
+    CHECK(std::fabs(sumG / 8.0 - 12.25 * scale) < 0.15);
+    CHECK(std::fabs(sumB / 8.0 - 8.75 * scale) < 0.15);
+    CHECK(std::fabs(sumW / 8.0 - 40.5 * scale) < 0.15);
+  }});
+
   unsigned failures = 0;
   for (const auto& entry : cases) {
     try {
