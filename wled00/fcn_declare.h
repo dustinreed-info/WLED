@@ -317,7 +317,7 @@ struct RealtimeBufferGuard {
 #endif
 void handleNotifications();
 void setRealtimePixel(uint32_t i, byte r, byte g, byte b, byte w);
-void setRealtimePixel16(uint32_t i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8);
+void setRealtimePixel16(uint32_t i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0);
 uint32_t getRealtimePixel(uint32_t i);
 void refreshNodeList();
 void sendSysInfoUDP();

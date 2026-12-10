@@ -59,6 +59,7 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
   source += extract(fx, 'void WS2812FX::clearRealtimeRgb16(') + '\n';
   source += extract(fx, 'uint32_t WS2812FX::getRealtimePixelColor(') + '\n';
   source += udp.split('\n').filter(line => /^(?:#define MAX_REALTIME_FADE_|enum class RealtimeFadeDir|static (?:RealtimeFadeDir|uint(?:32|16)_t) (?:realtimeFade|lastRealtimePacketShowMs))/.test(line)).join('\n') + '\n';
+  source += extract(udp, 'static void parseNotifyPacket(') + '\n';
   source += extract(udp, 'static inline uint16_t realtimeTargetBri16(') + '\n';
   source += extract(udp, 'void realtimeLock(') + '\n';
   source += extract(udp, 'void exitRealtime(') + '\n';

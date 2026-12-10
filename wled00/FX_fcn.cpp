@@ -1996,8 +1996,8 @@ void WS2812FX::show() {
       if (i == 0 || _pixelCCT[i-1] != _pixelCCT[i]) BusManager::setSegmentCCT(_pixelCCT[i], correctWB);
     }
     if (useRealtimeRgb16) {
-      const size_t base = i * 3U;
-      BusManager::setPixelColorQ8(getMappedPixelIndex(i), _realtimeRgb16[base], _realtimeRgb16[base + 1U], _realtimeRgb16[base + 2U], 0);
+      const size_t base = i * 4U;
+      BusManager::setPixelColorQ8(getMappedPixelIndex(i), _realtimeRgb16[base], _realtimeRgb16[base + 1U], _realtimeRgb16[base + 2U], _realtimeRgb16[base + 3U]);
     } else {
       uint32_t c = _pixels[i]; // need a copy, do not modify _pixels directly (no byte access allowed on ESP32)
       BusManager::setPixelColor(getMappedPixelIndex(i), c);
@@ -2034,24 +2034,26 @@ void WS2812FX::setRealtimePixelColor(unsigned i, uint32_t c) {
   }
 }
 
-void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8) {
+void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8) {
   const uint8_t r8 = (uint8_t)std::min<uint32_t>((rQ8 + 128U) >> 8, 255U);
   const uint8_t g8 = (uint8_t)std::min<uint32_t>((gQ8 + 128U) >> 8, 255U);
   const uint8_t b8 = (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U);
-  setRealtimePixelColor(i, RGBW32(r8, g8, b8, 0));
+  const uint8_t w8 = (uint8_t)std::min<uint32_t>((wQ8 + 128U) >> 8, 255U);
+  setRealtimePixelColor(i, RGBW32(r8, g8, b8, w8));
   if (useMainSegmentOnly) return;
   const uint16_t totalLen = getLengthTotal();
   if (i >= totalLen) return;
   if (!_realtimeRgb16 || _realtimeRgb16Len != totalLen) {
     p_free(_realtimeRgb16);
-    _realtimeRgb16 = static_cast<uint16_t*>(allocate_buffer((size_t)totalLen * 3U * sizeof(uint16_t), BFRALLOC_PREFER_PSRAM | BFRALLOC_CLEAR));
+    _realtimeRgb16 = static_cast<uint16_t*>(allocate_buffer((size_t)totalLen * 4U * sizeof(uint16_t), BFRALLOC_PREFER_PSRAM | BFRALLOC_CLEAR));
     _realtimeRgb16Len = _realtimeRgb16 ? totalLen : 0;
   }
   if (_realtimeRgb16 && i < _realtimeRgb16Len) {
-    const size_t base = (size_t)i * 3U;
+    const size_t base = (size_t)i * 4U;
     _realtimeRgb16[base]      = rQ8;
     _realtimeRgb16[base + 1U] = gQ8;
     _realtimeRgb16[base + 2U] = bQ8;
+    _realtimeRgb16[base + 3U] = wQ8;
   }
 }
 

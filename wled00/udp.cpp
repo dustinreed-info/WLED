@@ -203,9 +203,10 @@ void notify(byte callMode, bool followUp)
   notificationCount = followUp ? notificationCount + 1 : 0;
 }
 
-static void parseNotifyPacket(const uint8_t *udpIn) {
+static void parseNotifyPacket(const uint8_t *udpIn, size_t len) {
   //ignore notification if received within a second after sending a notification ourselves
   if (millis() - notificationSentTime < 1000) return;
+  if (len < 12) return; // need at least base v0/v1 header (bytes 0..11)
   if (udpIn[1] > 199) return; //do not receive custom versions
 
   //compatibilityVersionByte:
@@ -216,12 +217,12 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
   if (version < 9) {
     // legacy senders are treated as if sending in sync group 1 only
     if (!(receiveGroups & 0x01)) return;
-  } else if (!(receiveGroups & udpIn[36])) return;
+  } else if (len < 37 || !(receiveGroups & udpIn[36])) return;
 
   bool someSel = (receiveNotificationBrightness || receiveNotificationColor || receiveNotificationEffects || receiveNotificationPalette);
 
   // set transition time before making any segment changes
-  if (version > 3) {
+  if (version > 3 && len >= 19) {
     jsonTransitionOnce = true;
     strip.setTransition(((udpIn[17] << 0) & 0xFF) + ((udpIn[18] << 8) & 0xFF00));
   }
@@ -230,12 +231,12 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
   if ((receiveNotificationColor || !someSel) && (version < 11 || !receiveSegmentOptions)) {
     // primary color, only apply white if intented (version > 0)
     strip.getMainSegment().setColor(0, RGBW32(udpIn[3], udpIn[4], udpIn[5], (version > 0) ? udpIn[10] : 0));
-    if (version > 1) {
+    if (version > 1 && len >= 16) {
       strip.getMainSegment().setColor(1, RGBW32(udpIn[12], udpIn[13], udpIn[14], udpIn[15])); // secondary color
     }
-    if (version > 6) {
+    if (version > 6 && len >= 24) {
       strip.getMainSegment().setColor(2, RGBW32(udpIn[20], udpIn[21], udpIn[22], udpIn[23])); // tertiary color
-      if (version > 9 && udpIn[37] < 255) { // valid CCT/Kelvin value
+      if (version > 9 && len >= 39 && udpIn[37] < 255) { // valid CCT/Kelvin value
         unsigned cct = udpIn[38];
         if (udpIn[37] > 0) { //Kelvin
           cct |= (udpIn[37] << 8);
@@ -249,24 +250,27 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
   //apply effects from notification
   bool applyEffects = (receiveNotificationEffects || !someSel);
   if (applyEffects && currentPlaylist >= 0) unloadPlaylist();
-  if (version > 10 && (receiveSegmentOptions || receiveSegmentBounds)) {
-    unsigned numSrcSegs = udpIn[39];
+  if (version > 10 && len >= 41 && (receiveSegmentOptions || receiveSegmentBounds)) {
+    const unsigned numSrcSegs = udpIn[39];
+    const unsigned segStride = udpIn[40];
+    const unsigned segMinSize = (version > 11) ? 36U : 28U;
     DEBUG_PRINTF_P(PSTR("UDP segments: %d\n"), numSrcSegs);
-    // are we syncing bounds and slave has more active segments than master?
-    if (receiveSegmentBounds && numSrcSegs < strip.getActiveSegmentsNum()) {
-      DEBUG_PRINTLN(F("Removing excessive segments."));
-      strip.suspend(); //should not be needed as UDP handling is not done in ISR callbacks but still added "just in case"
-      for (size_t i=strip.getSegmentsNum(); i>numSrcSegs && i>0; i--) {
-        Segment &seg = strip.getSegment(i-1);
-        if (seg.isActive()) seg.deactivate(); // delete segment
+    if (numSrcSegs == 0 || (segStride >= segMinSize && len >= 41U + segMinSize)) {
+      // are we syncing bounds and slave has more active segments than master?
+      if (receiveSegmentBounds && numSrcSegs < strip.getActiveSegmentsNum()) {
+        DEBUG_PRINTLN(F("Removing excessive segments."));
+        strip.suspend(); //should not be needed as UDP handling is not done in ISR callbacks but still added "just in case"
+        for (size_t i=strip.getSegmentsNum(); i>numSrcSegs && i>0; i--) {
+          Segment &seg = strip.getSegment(i-1);
+          if (seg.isActive()) seg.deactivate(); // delete segment
+        }
+        strip.resume();
       }
-      strip.resume();
-    }
-    size_t inactiveSegs = 0;
-    for (size_t i = 0; i < numSrcSegs && i < WS2812FX::getMaxSegments(); i++) {
-      unsigned ofs = 41 + i*udpIn[40]; //start of segment offset byte
-      if (ofs + 36 > UDP_IN_MAXSIZE) break; // avoid reading outside of array
-      unsigned id = udpIn[0 +ofs];
+      size_t inactiveSegs = 0;
+      for (size_t i = 0; i < numSrcSegs && i < WS2812FX::getMaxSegments(); i++) {
+        const size_t ofs = 41U + i * segStride; //start of segment offset byte
+        if (ofs > len || segMinSize > len - ofs || ofs + segMinSize > UDP_IN_MAXSIZE) break; // avoid reading outside of packet or buffer
+        unsigned id = udpIn[0 +ofs];
       DEBUG_PRINTF_P(PSTR("UDP segment received: %u\n"), id);
       if      (id >  strip.getSegmentsNum()) break;
       else if (id == strip.getSegmentsNum()) {
@@ -347,8 +351,9 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
         selseg.setGeometry(selseg.start, selseg.stop, udpIn[5+ofs], udpIn[6+ofs], selseg.offset, selseg.startY, selseg.stopY, selseg.map1D2D);
         strip.resume();
       }
+      }
+      stateChanged = true;
     }
-    stateChanged = true;
   }
 
   // simple effect sync, applies to all selected segments
@@ -359,15 +364,15 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
       if (applyEffects) {
         seg.setMode(udpIn[8]);
         seg.speed = udpIn[9];
-        if (version > 2) seg.intensity = udpIn[16];
+        if (version > 2 && len >= 17) seg.intensity = udpIn[16];
       }
-      if (version > 4 && receiveNotificationPalette) seg.setPalette(udpIn[19]);
+      if (version > 4 && len >= 20 && receiveNotificationPalette) seg.setPalette(udpIn[19]);
     }
     stateChanged = true;
   }
 
-  if (applyEffects && version > 5) {
-    uint32_t t = (udpIn[25] << 24) | (udpIn[26] << 16) | (udpIn[27] << 8) | (udpIn[28]);
+  if (applyEffects && version > 5 && len >= 29) {
+    uint32_t t = (uint32_t(udpIn[25]) << 24) | (uint32_t(udpIn[26]) << 16) | (uint32_t(udpIn[27]) << 8) | uint32_t(udpIn[28]);
     t += PRESUMED_NETWORK_DELAY; //adjust trivially for network delay
     t -= millis();
     strip.timebase = t;
@@ -375,10 +380,10 @@ static void parseNotifyPacket(const uint8_t *udpIn) {
   }
 
   //adjust system time, but only if sender is more accurate than self
-  if (version > 7) {
+  if (version > 7 && len >= 36) {
     Toki::Time tm;
-    tm.sec = (udpIn[30] << 24) | (udpIn[31] << 16) | (udpIn[32] << 8) | (udpIn[33]);
-    tm.ms = (udpIn[34] << 8) | (udpIn[35]);
+    tm.sec = (uint32_t(udpIn[30]) << 24) | (uint32_t(udpIn[31]) << 16) | (uint32_t(udpIn[32]) << 8) | uint32_t(udpIn[33]);
+    tm.ms = (uint16_t(udpIn[34]) << 8) | uint16_t(udpIn[35]);
     if (udpIn[29] > toki.getTimeSource()) { //if sender's time source is more accurate
       toki.adjust(tm, PRESUMED_NETWORK_DELAY); //adjust trivially for network delay
       uint8_t ts = TOKI_TS_UDP;
@@ -673,13 +678,14 @@ void handleNotifications()
       realtimeIP = rgbUdp.remoteIP();
       DEBUG_PRINTLN(rgbUdp.remoteIP());
       uint8_t lbuf[packetSize];
-      rgbUdp.read(lbuf, packetSize);
+      size_t rgbLen = rgbUdp.read(lbuf, packetSize);
+      if (rgbLen < 3) return;
       realtimeLock(realtimeTimeoutMs, REALTIME_MODE_HYPERION);
       realtimeHasWhite = false;
       strip.clearRealtimeRgb16();
       if (realtimeOverride) return;
       unsigned totalLen = strip.getLengthTotal();
-      for (size_t i = 0, id = 0; i < packetSize -2 && id < totalLen; i += 3, id++) {
+      for (size_t i = 0, id = 0; i + 2 < rgbLen && id < totalLen; i += 3, id++) {
         setRealtimePixel(id, lbuf[i], lbuf[i+1], lbuf[i+2], 0);
       }
       showRealtimeFrame();
@@ -697,6 +703,7 @@ void handleNotifications()
   unsigned len;
   if (isSupp) len = notifier2Udp.read(udpIn, packetSize);
   else        len =  notifierUdp.read(udpIn, packetSize);
+  if (len == 0) return;
 
   // WLED nodes info notifications
   if (isSupp && udpIn[0] == 255 && udpIn[1] == 1 && len >= 40) {
@@ -733,13 +740,14 @@ void handleNotifications()
   if (udpIn[0] == 0 && !realtimeMode && receiveGroups)
   {
     DEBUG_PRINTF_P(PSTR("UDP notification from: %d.%d.%d.%d\n"), notifierUdp.remoteIP()[0], notifierUdp.remoteIP()[1], notifierUdp.remoteIP()[2], notifierUdp.remoteIP()[3]);
-    parseNotifyPacket(udpIn);
+    parseNotifyPacket(udpIn, len);
     return;
   }
 
   if (receiveDirect) {
     //TPM2.NET
     if (udpIn[0] == 0x9c) {
+      if (len < 2) return;
       //WARNING: this code assumes that the final TMP2.NET payload is evenly distributed if using multiple packets (ie. frame size is constant)
       //if the number of LEDs in your installation doesn't allow that, please include padding bytes at the end of the last packet
       byte tpmType = udpIn[1];
@@ -747,6 +755,7 @@ void handleNotifications()
         sendTPM2Ack(); return;
       }
       if (tpmType != 0xda) return; //return if notTPM2.NET data
+      if (len < 6) return;
 
       realtimeIP = (isSupp) ? notifier2Udp.remoteIP() : notifierUdp.remoteIP();
       realtimeLock(realtimeTimeoutMs, REALTIME_MODE_TPM2NET);
@@ -758,12 +767,13 @@ void handleNotifications()
       if (tpmPacketCount == 1) tpmPayloadFrameSize = (udpIn[2] << 8) + udpIn[3]; //save frame size for the whole payload if this is the first packet
       byte packetNum = udpIn[4]; //starts with 1!
       byte numPackets = udpIn[5];
+      if (packetNum == 0) return;
 
       unsigned id = (tpmPayloadFrameSize/3)*(packetNum-1); //start LED
       unsigned totalLen = strip.getLengthTotal();
-      // Clamp to prevent buffer overread: loop accesses up to udpIn[tpmPayloadFrameSize + 5]
-      size_t currentPayloadFrameSize = (packetSize >= 5) ? min(tpmPayloadFrameSize, uint16_t(packetSize - 5)) : 0;
-      for (size_t i = 6; i < currentPayloadFrameSize + 4U && id < totalLen; i += 3, id++) {
+      // Clamp to actual received payload bytes after the 6-byte header
+      size_t currentPayloadFrameSize = min<size_t>(tpmPayloadFrameSize, len - 6U);
+      for (size_t i = 6; i + 2U < 6U + currentPayloadFrameSize && id < totalLen; i += 3, id++) {
         setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], 0);
       }
       if (tpmPacketCount == numPackets) { //reset packet count and show if all packets were received
@@ -777,7 +787,7 @@ void handleNotifications()
     if (udpIn[0] > 0 && udpIn[0] < 6) {
       realtimeIP = (isSupp) ? notifier2Udp.remoteIP() : notifierUdp.remoteIP();
       DEBUG_PRINTLN(realtimeIP);
-      if (packetSize < 2) return;
+      if (len < 2) return;
 
       if (udpIn[1] == 0) {
         realtimeTimeout = 0; // cancel realtime mode immediately
@@ -792,27 +802,27 @@ void handleNotifications()
       if (realtimeOverride) return;
 
       unsigned totalLen = strip.getLengthTotal();
-      if (udpIn[0] == 1 && packetSize > 5) { //warls
-        for (size_t i = 2; i < packetSize -3; i += 4) {
+      if (udpIn[0] == 1 && len > 5) { //warls
+        for (size_t i = 2; i < len -3; i += 4) {
           setRealtimePixel(udpIn[i], udpIn[i+1], udpIn[i+2], udpIn[i+3], 0);
         }
-      } else if (udpIn[0] == 2 && packetSize > 4) { //drgb
-        for (size_t i = 2, id = 0; i < packetSize -2 && id < totalLen; i += 3, id++)
+      } else if (udpIn[0] == 2 && len > 4) { //drgb
+        for (size_t i = 2, id = 0; i < len -2 && id < totalLen; i += 3, id++)
           {
             setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], 0);
           }
-      } else if (udpIn[0] == 3 && packetSize > 6) { //drgbw
-          for (size_t i = 2, id = 0; i < packetSize -3 && id < totalLen; i += 4, id++) {
+      } else if (udpIn[0] == 3 && len > 6) { //drgbw
+          for (size_t i = 2, id = 0; i < len -3 && id < totalLen; i += 4, id++) {
             setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], udpIn[i+3]);
           }
-      } else if (udpIn[0] == 4 && packetSize > 7) { //dnrgb
+      } else if (udpIn[0] == 4 && len > 7) { //dnrgb
         unsigned id = ((udpIn[3] << 0) & 0xFF) + ((udpIn[2] << 8) & 0xFF00);
-        for (size_t i = 4; i < packetSize -2 && id < totalLen; i += 3, id++) {
+        for (size_t i = 4; i < len -2 && id < totalLen; i += 3, id++) {
           setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], 0);
         }
-      } else if (udpIn[0] == 5 && packetSize > 8) { //dnrgbw
+      } else if (udpIn[0] == 5 && len > 8) { //dnrgbw
         unsigned id = ((udpIn[3] << 0) & 0xFF) + ((udpIn[2] << 8) & 0xFF00);
-        for (size_t i = 4; i < packetSize -3 && id < totalLen; i += 4, id++) { // RGBW: i+3 must be inside the packet
+        for (size_t i = 4; i < len -3 && id < totalLen; i += 4, id++) { // RGBW: i+3 must be inside the packet
           setRealtimePixel(id, udpIn[i], udpIn[i+1], udpIn[i+2], udpIn[i+3]);
         }
       }
@@ -822,7 +832,7 @@ void handleNotifications()
   }
 
   // API over UDP
-  udpIn[packetSize] = '\0';
+  udpIn[len] = '\0';
 
   if (requestJSONBufferLock(JSON_LOCK_NOTIFY)) {
     if (udpIn[0] >= 'A' && udpIn[0] <= 'Z') { //HTTP API
@@ -837,7 +847,7 @@ void handleNotifications()
     releaseJSONBufferLock();
   }
 
-  UsermodManager::onUdpPacket(udpIn, packetSize);
+  UsermodManager::onUdpPacket(udpIn, len);
 }
 
 
@@ -859,10 +869,10 @@ void setRealtimePixel(uint32_t i, byte r, byte g, byte b, byte w)
   if (mapRealtimePixel(i, pixel)) strip.setRealtimePixelColor(pixel, RGBW32(r,g,b,w));
 }
 
-void setRealtimePixel16(uint32_t i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8)
+void setRealtimePixel16(uint32_t i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8)
 {
   unsigned pixel;
-  if (mapRealtimePixel(i, pixel)) strip.setRealtimePixelColorQ8(pixel, rQ8, gQ8, bQ8);
+  if (mapRealtimePixel(i, pixel)) strip.setRealtimePixelColorQ8(pixel, rQ8, gQ8, bQ8, wQ8);
 }
 
 // Read the same unscaled buffer the stream writes, for partial-channel updates.
@@ -1134,19 +1144,31 @@ void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rs
   }
 
   static uint8_t *udpIn = nullptr;
+  static size_t udpInLen = 0;
   static uint8_t packetsReceived = 0;
   static uint8_t segsReceived = 0;
   static unsigned long lastProcessed = 0;
 
   if (buffer->packet == 0) {
+    const size_t payloadLen = len - 3;
+    if (payloadLen < 41 || payloadLen > WLEDPACKETSIZE) {
+      DEBUG_PRINTF_P(PSTR("ESP-NOW invalid initial packet size: %u\n"), (unsigned)payloadLen);
+      if (udpIn) free(udpIn);
+      udpIn = nullptr;
+      udpInLen = 0;
+      packetsReceived = 0;
+      segsReceived = 0;
+      return;
+    }
     packetsReceived = 0; // it will increment later (this is to make sure we start counting packets correctly)
     if (udpIn == nullptr) {
       udpIn = (uint8_t *)malloc(WLEDPACKETSIZE); // we cannot use stack as we are in callback
       if (!udpIn) return; // memory alocation failed
       DEBUG_PRINTLN(F("ESP-NOW inited UDP buffer."));
     }
-    memcpy(udpIn, buffer->data, len-3); // global data (41 bytes + up to 5 segments)
-    segsReceived = (len - 3 - 41) / UDP_SEG_SIZE;
+    memcpy(udpIn, buffer->data, payloadLen); // global data (41 bytes + up to 5 segments)
+    udpInLen = payloadLen;
+    segsReceived = (payloadLen - 41) / UDP_SEG_SIZE;
   } else if (buffer->packet == packetsReceived && udpIn && ((len - 3) / UDP_SEG_SIZE) * UDP_SEG_SIZE == (len-3)) {
     // we received a packet full of segments
     if (segsReceived >= MAX_NUM_SEGMENTS) {
@@ -1157,14 +1179,20 @@ void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rs
       len = ((MAX_NUM_SEGMENTS - segsReceived) * UDP_SEG_SIZE) + 3; // we have reached max number of segments
     }
     if (len > 3) {
-      memcpy(udpIn + 41 + (segsReceived * UDP_SEG_SIZE), buffer->data, len-3);
-      segsReceived += (len - 3) / UDP_SEG_SIZE;
+      const size_t writeOfs = 41U + (size_t(segsReceived) * UDP_SEG_SIZE);
+      const size_t copyLen = len - 3;
+      if (writeOfs <= WLEDPACKETSIZE && copyLen <= WLEDPACKETSIZE - writeOfs) {
+        memcpy(udpIn + writeOfs, buffer->data, copyLen);
+        segsReceived += copyLen / UDP_SEG_SIZE;
+        udpInLen = writeOfs + copyLen;
+      }
     }
   } else {
     // any out of order packet or incorrectly sized packet or if we have no UDP buffer will abort
     DEBUG_PRINTF_P(PSTR("ESP-NOW incorrect packet: %d (%d) [%d]\n"), (int)buffer->packet, (int)len-3, (int)UDP_SEG_SIZE);
     if (udpIn) free(udpIn);
     udpIn = nullptr;
+    udpInLen = 0;
     packetsReceived = 0;
     segsReceived = 0;
     return;
@@ -1177,13 +1205,14 @@ void espNowReceiveCB(uint8_t* address, uint8_t* data, uint8_t len, signed int rs
     // last packet received
     if (millis() - lastProcessed > 250) {
       DEBUG_PRINTLN(F("ESP-NOW processing complete message."));
-      parseNotifyPacket(udpIn);
+      parseNotifyPacket(udpIn, udpInLen);
       lastProcessed = millis();
     } else {
       DEBUG_PRINTLN(F("ESP-NOW ignoring complete message."));
     }
     free(udpIn);
     udpIn = nullptr;
+    udpInLen = 0;
     packetsReceived = 0;
     segsReceived = 0;
   }

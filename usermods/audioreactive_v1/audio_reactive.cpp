@@ -1306,7 +1306,7 @@ class AudioReactive : public Usermod {
 
       size_t packetSize = fftUdp.parsePacket();
 #ifdef ARDUINO_ARCH_ESP32
-      if ((packetSize > 0) && ((packetSize < 5) || (packetSize > UDPSOUND_MAX_PACKET)))
+      if ((packetSize > 0) && ((packetSize <= 5) || (packetSize > UDPSOUND_MAX_PACKET)))
         #if ESP_IDF_VERSION_MAJOR < 5
         fftUdp.flush(); // discard invalid packets (too small or too big) - only works on esp32
         #else

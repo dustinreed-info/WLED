@@ -13,6 +13,11 @@ static void reset() {
   ddpPacketsRx=0; ddpDroppedSeq=0; ddpMaxGapMs=0; ddpLastRxMs=0;
   bri=77; briT=77; briLast=77; briT16=77<<8; briOld16=77<<8;
   transitionDelay=0; transitionStartTime=0; transitionActive=false; arlsForceMaxBri=false;
+  notificationSentTime=0; receiveGroups=1;
+  receiveNotificationBrightness=true; receiveNotificationColor=true; receiveNotificationEffects=true; receiveNotificationPalette=true;
+  receiveSegmentOptions=true; receiveSegmentBounds=true;
+  jsonTransitionOnce=false; stateChanged=false; nightlightActive=false; nightlightDelayMins=0;
+  currentPlaylist=-1; stateUpdatedCalls=0; lastStateUpdatedCallMode=0; toki=Toki{};
   useMainSegmentOnly=false; arlsOffset=0; DMXAddress=1;
   e131NewData=false; e131NewDataPushed=false; BusManager::busesReady=true; BusManager::ditherRefreshNeeded=false; BusManager::lastDitherSubLsb=false; interfaceUpdateCallMode=CALL_MODE_INIT; std::fill(std::begin(e131LastSequenceNumber),std::end(e131LastSequenceNumber),0);
 }
@@ -679,6 +684,30 @@ int main() {
     handleDDPPacket(&p,DDP_HEADER_LEN+6); CHECK(strip.hasRealtimeRgb16());
     exitRealtime(); CHECK(!strip.hasRealtimeRgb16());
   }});
+  cases.push_back({"DDP 16-bit RGBW64 preserves all four Q8.8 channels and realtimeHasWhite", [] {
+    e131_packet_t p;
+    p.flags|=DDP_FLAGS_PUSH; p.dataType=0x1C; p.channelOffset=htonl(0); p.dataLen=htons(16);
+    // LED 0: R=0x0180 (383), G=0x8000 (32640), B=0x0080 (128), W=0xFFFF (65280)
+    // LED 1: R=0x0040 (64),  G=0x0000 (0),     B=0x0100 (255), W=0x0280 (638)
+    const byte payload[16]={
+      0x01,0x80, 0x80,0x00, 0x00,0x80, 0xFF,0xFF,
+      0x00,0x40, 0x00,0x00, 0x01,0x00, 0x02,0x80
+    };
+    std::copy(payload,payload+16,p.data);
+    handleDDPPacket(&p,DDP_HEADER_LEN+16);
+    CHECK(realtimeHasWhite && strip.hasRealtimeRgb16());
+    CHECK(strip._realtimeRgb16[0]==383 && strip._realtimeRgb16[1]==32640 && strip._realtimeRgb16[2]==128 && strip._realtimeRgb16[3]==65280);
+    CHECK(strip._realtimeRgb16[4]==64 && strip._realtimeRgb16[5]==0 && strip._realtimeRgb16[6]==255 && strip._realtimeRgb16[7]==638);
+    CHECK(strip.colors[0]==RGBW32(1,128,1,255) && strip.colors[1]==RGBW32(0,0,1,2));
+    // Switching to 16-bit RGB48 clears realtimeHasWhite and zeroes W
+    e131_packet_t pRgb;
+    pRgb.flags|=DDP_FLAGS_PUSH; pRgb.dataType=0x0C; pRgb.channelOffset=htonl(0); pRgb.dataLen=htons(6);
+    const byte rgbPayload[6]={0x10,0x00,0x20,0x00,0x30,0x00};
+    std::copy(rgbPayload,rgbPayload+6,pRgb.data);
+    handleDDPPacket(&pRgb,DDP_HEADER_LEN+6);
+    CHECK(!realtimeHasWhite && strip._realtimeRgb16[3]==0);
+    exitRealtime(); CHECK(!strip.hasRealtimeRgb16() && !realtimeHasWhite);
+  }});
   cases.push_back({"realtime dither refresh re-presents at 8ms without delaying DDP PUSH or extending timeout", [] {
     strip.frameTime=11; fakeTime=100; BusManager::ditherRefreshNeeded=true;
     auto p1=packet(0,false,{11,22,33}); handleDDPPacket(&p1,DDP_HEADER_LEN+3);
@@ -704,6 +733,50 @@ int main() {
     CHECK(realtimeFadeDir==RealtimeFadeDir::In && realtimeFadeToBri16==(180U<<8));
     fakeTime=3251; checkRealtimeMaintenance();
     CHECK(realtimeFadeDir==RealtimeFadeDir::None && strip.lastBri16==(180U<<8));
+  }});
+  cases.push_back({"parseNotifyPacket rejects short packets without out-of-bounds reads", [] {
+    fakeTime=5000; // past 1000ms self-notification debounce
+    // Exact heap-sized buffers so ASan catches any 1-byte overread
+    for (size_t sz : {0u, 1u, 11u}) {
+      std::vector<uint8_t> pkt(sz, 0);
+      if (sz > 2) pkt[2]=200;
+      parseNotifyPacket(pkt.data(), pkt.size());
+      CHECK(stateUpdatedCalls==0 && bri==77);
+    }
+    // Version 9+ with len < 37 cannot read sync group byte udpIn[36]
+    std::vector<uint8_t> shortV9(36, 0);
+    shortV9[1]=1; shortV9[2]=200; shortV9[11]=9;
+    parseNotifyPacket(shortV9.data(), shortV9.size());
+    CHECK(stateUpdatedCalls==0 && bri==77);
+    // Exact #5942 reproducer: v12 claiming 1 segment (stride=36) in a 42-byte packet
+    std::vector<uint8_t> truncV12(42, 0);
+    truncV12[1]=1; truncV12[2]=150; truncV12[11]=12; truncV12[36]=1;
+    truncV12[39]=1; truncV12[40]=36; truncV12[41]=0;
+    parseNotifyPacket(truncV12.data(), truncV12.size());
+    CHECK(stateUpdatedCalls==1 && bri==150 && strip.main.isActive() && strip.main.stop==8);
+    // Stride smaller than segMinSize (including stride=0) must not read or deactivate segments
+    reset(); fakeTime=5000;
+    std::vector<uint8_t> badStride(77, 0);
+    badStride[1]=1; badStride[2]=160; badStride[11]=12; badStride[36]=1;
+    badStride[39]=2; badStride[40]=0;
+    parseNotifyPacket(badStride.data(), badStride.size());
+    CHECK(stateUpdatedCalls==1 && bri==160 && strip.main.isActive());
+    // Valid v12 packet with 1 full 36-byte segment applies cleanly (including high-bit timebase/Toki shifts)
+    reset(); fakeTime=5000;
+    std::vector<uint8_t> fullV12(41 + 36, 0);
+    fullV12[1]=1; fullV12[2]=210; fullV12[11]=12; fullV12[25]=0x80; fullV12[29]=100; fullV12[30]=0x80;
+    fullV12[36]=1; fullV12[39]=1; fullV12[40]=36;
+    fullV12[41+0]=0; // seg id
+    fullV12[41+1]=0; fullV12[41+2]=2; // start=2
+    fullV12[41+3]=0; fullV12[41+4]=10; // stop=10
+    fullV12[41+5]=1; fullV12[41+6]=0; // grouping, spacing
+    fullV12[41+11]=42; // mode
+    fullV12[41+15]=11; fullV12[41+16]=22; fullV12[41+17]=33; fullV12[41+18]=44; // primary RGBW
+    fullV12[41+35]=1; // stopY=1
+    parseNotifyPacket(fullV12.data(), fullV12.size());
+    CHECK(stateUpdatedCalls==1 && bri==210 && strip.main.start==2 && strip.main.stop==10);
+    CHECK(strip.main.mode==42 && strip.main.segColors[0]==RGBW32(11,22,33,44));
+    CHECK(toki.now.sec==0x80000000U);
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {

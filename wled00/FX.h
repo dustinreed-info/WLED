@@ -939,7 +939,7 @@ class WS2812FX {
     }
 
     void setRealtimePixelColor(unsigned i, uint32_t c);
-    void setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8);
+    void setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0);
     void clearRealtimeRgb16();
     inline bool hasRealtimeRgb16() const { return _realtimeRgb16 != nullptr; }
     inline void setPixelColor(unsigned n, uint32_t c) const   {

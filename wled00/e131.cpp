@@ -68,9 +68,11 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
 
   const uint8_t ddpTypeBits = (p->dataType & 0b00111000) >> 3;
   const uint8_t ddpSizeBits = p->dataType & 0b00000111;
-  const bool ddpIs16BitRgb = (ddpTypeBits == 0b001 && ddpSizeBits == 0b100); // DDP RGB 16-bit (0x0C, 6 bytes/LED big-endian)
+  const bool ddpIs16BitRgb  = (ddpTypeBits == 0b001 && ddpSizeBits == 0b100); // DDP RGB 16-bit (0x0C, 6 bytes/LED big-endian)
+  const bool ddpIs16BitRgbw = (ddpTypeBits == 0b011 && ddpSizeBits == 0b100); // DDP RGBW 16-bit (0x1C, 8 bytes/LED big-endian)
+  const bool ddpIs16Bit = ddpIs16BitRgb || ddpIs16BitRgbw;
   unsigned ddpChannelsPerLed = (ddpTypeBits == 0b011) ? 4 : 3; // RGBW or RGB
-  const unsigned ddpBytesPerLed = ddpIs16BitRgb ? 6U : ddpChannelsPerLed;
+  const unsigned ddpBytesPerLed = ddpIs16Bit ? (ddpChannelsPerLed * 2U) : ddpChannelsPerLed;
 
   uint32_t channelOffset = ntohl(p->channelOffset);
   uint32_t start = channelOffset / ddpBytesPerLed;
@@ -105,26 +107,36 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   ddpLastRxMs = ddpNowMs;
   ddpPacketsRx++;
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
-  realtimeHasWhite = (!ddpIs16BitRgb && ddpChannelsPerLed == 4);
+  realtimeHasWhite = (ddpChannelsPerLed == 4);
 
   if (!realtimeOverride) {
-    if (ddpIs16BitRgb) {
+    if (ddpIs16Bit) {
       unsigned remaining = dataLen;
-      unsigned lead = channelOffset % 6U;
+      unsigned lead = channelOffset % ddpBytesPerLed;
       if (lead > 0) {
-        unsigned skip = std::min(6U - lead, remaining);
+        unsigned skip = std::min(ddpBytesPerLed - lead, remaining);
         c += skip;
         remaining -= skip;
         start++;
       }
-      for (uint32_t i = start; remaining >= 6U; i++, c += 6U, remaining -= 6U) {
-        const uint16_t r16 = ((uint16_t)data[c]   << 8) | data[c+1];
-        const uint16_t g16 = ((uint16_t)data[c+2] << 8) | data[c+3];
-        const uint16_t b16 = ((uint16_t)data[c+4] << 8) | data[c+5];
-        const uint16_t rQ8 = (uint16_t)(((uint32_t)r16 * 65280U + 32768U) / 65535U);
-        const uint16_t gQ8 = (uint16_t)(((uint32_t)g16 * 65280U + 32768U) / 65535U);
-        const uint16_t bQ8 = (uint16_t)(((uint32_t)b16 * 65280U + 32768U) / 65535U);
-        setRealtimePixel16(i, rQ8, gQ8, bQ8);
+      auto toQ8 = [](uint16_t v16) -> uint16_t {
+        return (uint16_t)(((uint32_t)v16 * 65280U + 32768U) / 65535U);
+      };
+      if (ddpIs16BitRgbw) {
+        for (uint32_t i = start; remaining >= 8U; i++, c += 8U, remaining -= 8U) {
+          const uint16_t r16 = ((uint16_t)data[c]   << 8) | data[c+1];
+          const uint16_t g16 = ((uint16_t)data[c+2] << 8) | data[c+3];
+          const uint16_t b16 = ((uint16_t)data[c+4] << 8) | data[c+5];
+          const uint16_t w16 = ((uint16_t)data[c+6] << 8) | data[c+7];
+          setRealtimePixel16(i, toQ8(r16), toQ8(g16), toQ8(b16), toQ8(w16));
+        }
+      } else {
+        for (uint32_t i = start; remaining >= 6U; i++, c += 6U, remaining -= 6U) {
+          const uint16_t r16 = ((uint16_t)data[c]   << 8) | data[c+1];
+          const uint16_t g16 = ((uint16_t)data[c+2] << 8) | data[c+3];
+          const uint16_t b16 = ((uint16_t)data[c+4] << 8) | data[c+5];
+          setRealtimePixel16(i, toQ8(r16), toQ8(g16), toQ8(b16), 0);
+        }
       }
     } else {
       strip.clearRealtimeRgb16();
