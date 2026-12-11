@@ -406,11 +406,11 @@ void BusDigital::show() {
   const uint32_t dtUs = nowUs - _lastShowUs;
   _lastShowUs = nowUs;
   // Adaptive unbiased ordered temporal dithering for high-FPS 8-bit software-dimmed buses (standalone & realtime):
-  //   >= ~109 FPS (<= 9.2 ms): 3-bit (8-phase, 11-bit effective)
-  //   ~80-108 FPS (<= 12.5 ms): 2-bit (4-phase, 10-bit effective); holds 3-bit across single-frame WiFi jitter spikes
+  //   >= ~104 FPS (<= 9.6 ms): 3-bit (8-phase, 11-bit effective)
+  //   ~80-103 FPS (<= 12.5 ms): 2-bit (4-phase, 10-bit effective); holds 3-bit across single-frame WiFi jitter spikes
   //   < ~80 FPS: round-to-nearest after 2 consecutive slow frames (hysteresis against single-frame WiFi spikes)
   if (_isSoftwareDimmed && dtUs > 0) {
-    if (dtUs <= 9200U) {
+    if (dtUs <= 9600U) {
       _ditherBits = 3;
       _slowFrameCount = 0;
     } else if (dtUs <= 12500U) {
