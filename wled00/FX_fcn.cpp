@@ -2016,6 +2016,7 @@ void WS2812FX::show() {
 
   // pass the pixels on to the buses and start sending them out
   if (!_suspend) _triggered = false;
+  if (realtimeMode == REALTIME_MODE_DDP) recordDdpPresentation();
   BusManager::show();
 
   if (diff > 0) { // skip calculation if no time has passed

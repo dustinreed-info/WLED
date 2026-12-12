@@ -33,6 +33,7 @@ inline uint8_t G(uint32_t c) { return c >> 8; }
 inline uint8_t B(uint32_t c) { return c; }
 inline uint8_t W(uint32_t c) { return c >> 24; }
 /* CONSTANTS */
+void recordDdpPresentation();
 uint32_t fakeTime=100;
 uint32_t millis() { return fakeTime; }
 void yield() {}
@@ -181,7 +182,7 @@ struct WS2812FX {
   void setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0);
   void clearRealtimeRgb16();
   bool hasRealtimeRgb16() const { return _realtimeRgb16 != nullptr; }
-  void show() { shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
+  void show() { if (realtimeMode==REALTIME_MODE_DDP) recordDdpPresentation(); shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
   uint32_t getLastShow() const { return lastShow; }
   uint32_t getPixelColor(unsigned n) const;
   uint32_t getPixelColorNoMap(unsigned n) const;

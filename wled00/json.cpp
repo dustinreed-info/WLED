@@ -1,4 +1,7 @@
 #include "wled.h"
+#ifdef ARDUINO_ARCH_ESP32
+#include <atomic>
+#endif
 
 #define JSON_PATH_STATE      1
 #define JSON_PATH_INFO       2
@@ -1355,15 +1358,75 @@ class LockedJsonResponse: public AsyncJsonResponse {
   virtual ~LockedJsonResponse() { if (_holding_lock) releaseJSONBufferLock(); };
 };
 
+#ifdef ARDUINO_ARCH_ESP32
+// Prepare at most one response for the next one-second dashboard poll.
+// Only the deadline crosses tasks outside the shared JSON buffer guard.
+static std::atomic<uint32_t> ddpPrepareAt{0};
+static uint32_t ddpCachedAt;
+static String ddpCachedPrefix;
+static constexpr uint32_t DDP_CACHE_MAX_AGE_MS = 250;
+
+void prepareDdpStatus() {
+  const auto due = ddpPrepareAt.load(std::memory_order_relaxed);
+  if (!due || int32_t(millis() - due) < 0) return;
+  JSONBufferGuard guard(JSON_LOCK_SERVEJSON, false);
+  if (!guard || ddpPrepareAt.load(std::memory_order_relaxed) != due) return;
+  ddpPrepareAt.store(0, std::memory_order_relaxed);
+  if (realtimeMode != REALTIME_MODE_DDP || millis() - due > DDP_CACHE_MAX_AGE_MS) return;
+  JsonObject root = pDoc->to<JsonObject>();
+  serializeDdpStats(root, true);
+  const uint32_t age = root[F("cacheAge")] | UINT32_MAX;
+  if (age > DDP_CACHE_MAX_AGE_MS || !root.containsKey(F("ddp"))) return;
+  root.remove(F("cacheAge"));
+  // Keep the closing field dynamic. The caller sees the age of the actual
+  // counter snapshot, including the time spent waiting for the next request.
+  const size_t len = measureJson(root);
+  ddpCachedPrefix.clear();
+  if (!ddpCachedPrefix.reserve(len + 20) || serializeJson(root, ddpCachedPrefix) != len) {
+    ddpCachedPrefix.clear();
+    return;
+  }
+  ddpCachedPrefix.remove(len - 1);
+  ddpCachedAt = millis() - age;
+}
+
+// Fall back to a normal on-demand snapshot for the first or a late poll.
+static bool serveCachedDdp(AsyncWebServerRequest* request) {
+  JSONBufferGuard guard(JSON_LOCK_SERVEJSON, false);
+  if (!guard) return false;
+  const uint32_t now = millis();
+  const uint32_t due = now + 900;
+  ddpPrepareAt.store(due ? due : 1, std::memory_order_relaxed);
+  const uint32_t age = now - ddpCachedAt;
+  if (ddpCachedPrefix.isEmpty() || age > DDP_CACHE_MAX_AGE_MS || realtimeMode != REALTIME_MODE_DDP) return false;
+  const size_t len = ddpCachedPrefix.length();
+  ddpCachedPrefix += F(",\"cacheAge\":");
+  ddpCachedPrefix += age;
+  ddpCachedPrefix += '}';
+  // BasicResponse copies the content. No JSON document remains locked for TCP.
+  auto* response = request->beginResponse(200, FPSTR(CONTENT_TYPE_JSON), ddpCachedPrefix);
+  ddpCachedPrefix.remove(len);
+  guard.release();
+  request->send(response);
+  return true;
+}
+#endif
+
 void serveJson(AsyncWebServerRequest* request)
 {
   enum class json_target {
-    all, state, info, state_info, nodes, effects, palettes, networks, config, pins
+    all, state, info, ddp, state_info, nodes, effects, palettes, networks, config, pins
   };
   json_target subJson = json_target::all;
 
   const String& url = request->url();
-  if      (url.indexOf("state")    > 0) subJson = json_target::state;
+  if (url == F("/json/ddp")) {
+#ifdef ARDUINO_ARCH_ESP32
+    if (!request->hasParam(F("bins")) && serveCachedDdp(request)) return;
+#endif
+    subJson = json_target::ddp;
+  }
+  else if (url.indexOf("state")    > 0) subJson = json_target::state;
   else if (url.indexOf("info")     > 0) subJson = json_target::info;
   else if (url.indexOf("si")       > 0) subJson = json_target::state_info;
   else if (url.indexOf(F("nodes")) > 0) subJson = json_target::nodes;
@@ -1404,6 +1467,9 @@ void serveJson(AsyncWebServerRequest* request)
       serializeState(lDoc); break;
     case json_target::info:
       serializeInfo(lDoc); break;
+    case json_target::ddp:
+      serializeDdpStats(lDoc, true, request->hasParam(F("bins")));
+      break;
     case json_target::nodes:
       serializeNodes(lDoc); break;
     case json_target::palettes:

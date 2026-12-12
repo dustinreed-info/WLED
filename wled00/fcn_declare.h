@@ -112,7 +112,11 @@ void handleDMXInput();
 void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol, size_t packetLen);
 void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8_t mde, uint8_t previousUniverses);
 void clearDdpPending();
-void serializeDdpStats(JsonObject root);
+void serializeDdpStats(JsonObject root, bool compact = false, bool bins = false);
+void recordDdpPresentation();
+#ifdef ARDUINO_ARCH_ESP32
+void prepareDdpStatus();
+#endif
 // void handleArtnetPollReply(IPAddress ipAddress);                                          // local function, only used in e131.cpp
 // void prepareArtnetPollReply(ArtPollReply* reply);                                         // local function, only used in e131.cpp
 // void sendArtnetPollReply(ArtPollReply* reply, IPAddress ipAddress, uint16_t portAddress); // local function, only used in e131.cpp
@@ -473,7 +477,7 @@ void prepareHostname(char* hostname, size_t maxLen);                        // l
 [[gnu::pure]] bool isAsterisksOnly(const char* str, byte maxLen);
 uint32_t utf8_decode(const char *s, uint8_t *len);
 size_t utf8_strlen(const char *s);
-bool requestJSONBufferLock(uint8_t moduleID=JSON_LOCK_UNKNOWN);
+bool requestJSONBufferLock(uint8_t moduleID=JSON_LOCK_UNKNOWN, bool wait=true);
 void releaseJSONBufferLock();
 uint8_t extractModeName(uint8_t mode, const char *src, char *dest, uint8_t maxLen);
 uint8_t extractModeSlider(uint8_t mode, uint8_t slider, char *dest, uint8_t maxLen, uint8_t *var = nullptr);
@@ -573,7 +577,7 @@ void bootloopCheckOTA(); // swap boot image if bootloop is detected instead of r
 class JSONBufferGuard {
   bool holding_lock;
   public:
-    inline JSONBufferGuard(uint8_t module=JSON_LOCK_UNKNOWN) : holding_lock(requestJSONBufferLock(module)) {};
+    inline JSONBufferGuard(uint8_t module=JSON_LOCK_UNKNOWN, bool wait=true) : holding_lock(requestJSONBufferLock(module, wait)) {};
     inline ~JSONBufferGuard() { if (holding_lock) releaseJSONBufferLock(); };
     inline JSONBufferGuard(const JSONBufferGuard&) = delete; // Noncopyable
     inline JSONBufferGuard& operator=(const JSONBufferGuard&) = delete;

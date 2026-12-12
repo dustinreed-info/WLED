@@ -11,6 +11,7 @@ static void reset() {
   realtimeFadeDir=RealtimeFadeDir::None; realtimeFadeStart=0; realtimeFadeDur=0;
   realtimeFadeFromBri16=0; realtimeFadeToBri16=0; realtimeFadeCurrBri16=0;
   lastRealtimePacketShowMs=0;
+  ddpEntry=DdpTiming{}; ddpLocked=DdpTiming{}; ddpPresent=DdpTiming{}; ddpWaitMaxMs=0;
   ddpRecent=DdpGaps{}; ddpDiscards=0; ddpGaps=0; ddpLastGapMs=0; ddpLongestGapMs=0;
   ddpPushCount=0; ddpLastPushMs=0; realtimeTimeoutMs=2500; fakeTime=100;
   ddpPacketsRx=0; ddpDroppedSeq=0; ddpMaxGapMs=0; ddpLastRxMs=0;
@@ -38,6 +39,61 @@ static e131_packet_t packet(uint32_t offset, bool white, const std::vector<byte>
 int main() {
   std::cout<<std::unitbuf;
   std::vector<std::pair<std::string,std::function<void()>>> cases;
+  cases.push_back({"DDP steady 125 Hz has independent callback and presentation intervals", [] {
+    strip.frameTime=8;
+    auto p=packet(0,false,{10,20,30});
+    for (unsigned n=0; n<=100; ++n) {
+      handleDDPPacket(&p,13); checkRealtimeMaintenance();
+      fakeTime+=8;
+    }
+    CHECK(ddpEntry.count==100 && ddpLocked.count==100 && ddpPresent.count==100);
+    CHECK(ddpEntry.percentile(95)==8 && ddpPresent.percentile(99)==8 && ddpPresent.longest==8);
+    CHECK(!ddpEntry.bursts && !ddpPresent.over250);
+  }});
+  cases.push_back({"a burst after a pause shows the latest frame and excludes dither repeats", [] {
+    strip.frameTime=8; BusManager::ditherRefreshNeeded=true;
+    auto p=packet(0,false,{10,20,30});
+    handleDDPPacket(&p,13); checkRealtimeMaintenance();
+    fakeTime+=8; checkRealtimeMaintenance();
+    CHECK(strip.shows==2 && ddpPresent.count==0);
+    fakeTime+=2492;
+    for (byte n=1; n<=5; ++n) {
+      p.sequenceNum=n; p.data[0]=n;
+      handleDDPPacket(&p,13);
+    }
+    checkRealtimeMaintenance();
+    CHECK(R(strip.shown[0])==5 && ddpPresent.count==1 && ddpEntry.bursts==1);
+    CHECK(ddpEntry.over250==1 && ddpPresent.over1000==1 && ddpLocked.longest==2500);
+    fakeTime+=66; handleDDPPacket(&p,13); checkRealtimeMaintenance();
+    CHECK(ddpLastGapMs==66 && ddpEntry.recentPeak(fakeTime).gap==2500);
+    CHECK(ddpPresent.recentPeak(fakeTime).at==fakeTime-66 && !ddpPresent.recentPeak(fakeTime+3000).gap);
+    auto empty=packet(0,false,{});
+    fakeTime+=16; handleDDPPacket(&empty,10); checkRealtimeMaintenance();
+    CHECK(ddpPresent.count==2 && ddpEntry.count==7);
+  }});
+  cases.push_back({"histogram ranks, threshold boundaries and millis wrap", [] {
+    DdpTiming timing;
+    uint32_t now=UINT32_MAX-100;
+    timing.record(now);
+    for (unsigned i=0; i<100; ++i) {
+      now+=i<95 ? 8 : i<99 ? 250 : 1000;
+      timing.record(now);
+    }
+    CHECK(timing.percentile(95)==8 && timing.percentile(99)==250);
+    CHECK(timing.over250==1 && !timing.over1000 && timing.longest==1000);
+    timing.record(now+1001);
+    CHECK(timing.over1000==1 && timing.over250==2);
+    CHECK(timing.recentPeak(now+1001).gap==1001);
+    CHECK(timing.percentile(100)==1001);
+  }});
+  cases.push_back({"truncation is excluded while late packets still reach the guard", [] {
+    auto p=packet(0,false,{10,20,30});
+    p.sequenceNum=5; handleDDPPacket(&p,13);
+    fakeTime+=15; handleDDPPacket(&p,12);
+    fakeTime+=35; p.sequenceNum=3; handleDDPPacket(&p,13);
+    CHECK(ddpEntry.count==1 && ddpEntry.longest==50 && ddpLocked.count==1);
+    CHECK(ddpDroppedSeq==1 && ddpPacketsRx==1);
+  }});
   cases.push_back({"a held stream accepts the first frame after a pause and records the whole gap", [] {
     realtimeLock(65000,REALTIME_MODE_GENERIC);
     auto p=packet(0,true,{10,11,12,13});

@@ -89,6 +89,9 @@ void WLED::loop()
   #endif
   handleImprovWifiScan();
   handleNotifications();
+#ifdef ARDUINO_ARCH_ESP32
+  prepareDdpStatus();
+#endif
   handleTransitions();
   #ifdef WLED_ENABLE_DMX
   handleDMXOutput();

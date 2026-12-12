@@ -71,6 +71,87 @@ struct DdpGaps {
 };
 static DdpGaps ddpRecent;
 
+// Fixed upper bounds in ms. The last bin holds intervals above one second.
+static constexpr uint16_t DDP_BOUNDS[] = {0, 1, 2, 4, 6, 8, 10, 12, 16, 20, 25, 33, 50, 75, 100, 125, 150, 200, 250, 500, 1000};
+static constexpr size_t DDP_BOUND_COUNT = sizeof(DDP_BOUNDS) / sizeof(*DDP_BOUNDS);
+
+struct DdpTiming {
+  uint32_t bins[DDP_BOUND_COUNT + 1] = {};
+  uint32_t count = 0, previous = 0, longest = 0, longestAt = 0;
+  uint32_t over250 = 0, over1000 = 0, bursts = 0;
+  bool started = false, afterPause = false;
+  struct Peak { uint32_t gap = 0, at = 0; };
+  Peak peaks[4];
+
+  // The first tightly spaced pair following a pause counts as one burst.
+  void record(uint32_t now) {
+    const uint32_t gap = now - previous;
+    previous = now;
+    if (!started) { started = true; return; }
+    size_t bin = 0;
+    while (bin < DDP_BOUND_COUNT && gap > DDP_BOUNDS[bin]) ++bin;
+    ++bins[bin];
+    ++count;
+    if (gap > longest) { longest = gap; longestAt = now; }
+    if (afterPause && gap <= 2) ++bursts;
+    afterPause = gap > 50;
+    if (!afterPause) return;
+    if (gap > 250) ++over250;
+    if (gap > 1000) ++over1000;
+    // Retain a peak across several one-second polls, even when a smaller
+    // interval follows it before the dashboard requests the next sample.
+    Peak& peak = peaks[(now / 1000) % 4];
+    if (now / 1000 != peak.at / 1000 || gap >= peak.gap) peak = {gap, now};
+  }
+
+  Peak recentPeak(uint32_t now) const {
+    Peak best;
+    for (const auto& p : peaks)
+      if (now - p.at < 3000 && (p.gap > best.gap || (p.gap == best.gap && now - p.at < now - best.at))) best = p;
+    return best;
+  }
+
+  uint32_t percentile(unsigned percent) const {
+    uint32_t rank = count - uint32_t(uint64_t(count) * (100 - percent) / 100);
+    for (size_t i = 0; i < DDP_BOUND_COUNT; ++i) {
+      if (rank <= bins[i]) return DDP_BOUNDS[i];
+      rank -= bins[i];
+    }
+    return longest;
+  }
+};
+
+static DdpTiming ddpEntry, ddpLocked, ddpPresent;
+static bool ddpFrameReady;
+static uint32_t ddpWaitMaxMs;
+#ifdef ARDUINO_ARCH_ESP32
+// WebSocket and UDP can call the same decoder. Do not make either wait
+// for a statistics reader or include realtime mutex waits in callback time.
+static std::atomic_flag ddpEntryBusy = ATOMIC_FLAG_INIT;
+static std::atomic<uint32_t> ddpEntryMisses{0};
+#endif
+
+static void recordDdpEntry(uint32_t now) {
+#ifdef ARDUINO_ARCH_ESP32
+  if (ddpEntryBusy.test_and_set(std::memory_order_acquire)) {
+    ddpEntryMisses.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+#endif
+  ddpEntry.record(now);
+#ifdef ARDUINO_ARCH_ESP32
+  ddpEntryBusy.clear(std::memory_order_release);
+#endif
+}
+
+// Called under the frame guard immediately before handing pixels to the buses.
+// Dither repeats, brightness ramps and packets replaced before show do not count.
+void recordDdpPresentation() {
+  if (!ddpFrameReady) return;
+  ddpFrameReady = false;
+  ddpPresent.record(millis());
+}
+
 // HyperHDR uses one sequence per frame and full 1440-byte chunks. Learn that
 // convention only after a complete frame. Sequence-per-packet and unnumbered
 // senders keep the sparse channel update rules. A dedicated receiver can set
@@ -149,41 +230,120 @@ struct DdpPending {
 static DdpPending ddpPending;
 
 void clearDdpPending() {
+  ddpFrameReady = false;
   ddpPending.discard();
   ddpStream = DdpStream{};
   p_free(ddpPending.bytes);
   ddpPending = DdpPending{};
 }
 
-void serializeDdpStats(JsonObject root) {
+void serializeDdpStats(JsonObject root, bool compact, bool bins) {
+  // All callers own the shared JSON buffer. Cache only plain data here.
+  // Never allocate, calculate percentiles or serialize while holding the guard.
+  struct Snapshot {
+    uint32_t at, rx, drop, maxGap, push, lastPush, discard, gaps, lastGap, longestGap;
+    uint32_t lockMiss, entryMiss, waitMax;
+    bool active, rgbw, fallback;
+    byte bits;
+    DdpGaps::Counts recent;
+    DdpTiming entry, locked, present;
+  };
+  static Snapshot sample{};
+  static bool available = false;
+  if (!available || millis() - sample.at >= 100) {
+    auto capture = [&]() {
 #ifdef ARDUINO_ARCH_ESP32
-  RealtimeBufferGuard guard;
-  if (!guard.locked) return;
-  if (!ddpPacketsRx && !ddpLockMisses.load(std::memory_order_relaxed)) return;
-#else
-  if (!ddpPacketsRx) return;
+      RealtimeBufferGuard guard;
+      if (!guard.locked || ddpEntryBusy.test_and_set(std::memory_order_acquire)) return;
 #endif
-  JsonObject info = root.createNestedObject(F("ddp"));
-  info[F("rx")] = ddpPacketsRx;
-  info[F("drop")] = ddpDroppedSeq;
-  info[F("maxgap")] = ddpMaxGapMs;
-  info[F("push")] = ddpPushCount;
+      sample.entry = ddpEntry;
 #ifdef ARDUINO_ARCH_ESP32
-  info[F("lockMiss")] = ddpLockMisses.load(std::memory_order_relaxed);
+      ddpEntryBusy.clear(std::memory_order_release);
+      sample.lockMiss = ddpLockMisses.load(std::memory_order_relaxed);
+      sample.entryMiss = ddpEntryMisses.load(std::memory_order_relaxed);
 #endif
-  info[F("discard")] = ddpDiscards;
-  info[F("gaps")] = ddpGaps;
-  info[F("lastGap")] = ddpLastGapMs;
-  info[F("longestGap")] = ddpLongestGapMs;
-  const auto recent = ddpRecent.recent(millis());
-  info[F("recent50")] = recent.shortGap;
-  info[F("recent250")] = recent.mediumGap;
-  info[F("recent1000")] = recent.longGap;
-  if (ddpPushCount) info[F("age")] = uint32_t(millis() - ddpLastPushMs);
-  if (realtimeMode == REALTIME_MODE_DDP && ddpBits) {
-    info[F("format")] = ddpRgbw ? (ddpBits == 16 ? F("RGBW64") : F("RGBW32")) : (ddpBits == 16 ? F("RGB48") : F("RGB24"));
-    info[F("fallback")] = ddpBits == 16 && !strip.hasRealtimeRgb16();
+      sample.at = millis();
+      sample.locked = ddpLocked;
+      sample.present = ddpPresent;
+      sample.waitMax = ddpWaitMaxMs;
+      sample.rx = ddpPacketsRx;
+      sample.drop = ddpDroppedSeq;
+      sample.maxGap = ddpMaxGapMs;
+      sample.push = ddpPushCount;
+      sample.lastPush = ddpLastPushMs;
+      sample.discard = ddpDiscards;
+      sample.gaps = ddpGaps;
+      sample.lastGap = ddpLastGapMs;
+      sample.longestGap = ddpLongestGapMs;
+      sample.recent = ddpRecent.recent(sample.at);
+      sample.active = realtimeMode == REALTIME_MODE_DDP;
+      sample.bits = ddpBits;
+      sample.rgbw = ddpRgbw;
+      sample.fallback = ddpBits == 16 && !strip.hasRealtimeRgb16();
+      available = true;
+    };
+    capture();
   }
+  if (compact) {
+    root[F("uptime")] = millis()/1000 + getRolloverMillis()*4294967;
+    root[F("live")] = sample.active;
+    root[F("lm")] = sample.active ? F("DDP") : F("");
+    root.createNestedObject(F("leds"))[F("fps")] = strip.getFps();
+    if (available) root[F("cacheAge")] = uint32_t(millis() - sample.at);
+  }
+  if (!available || (!sample.rx && !sample.lockMiss)) return;
+  JsonObject info = root.createNestedObject(F("ddp"));
+  info[F("rx")] = sample.rx;
+  info[F("drop")] = sample.drop;
+  info[F("maxgap")] = sample.maxGap;
+  info[F("push")] = sample.push;
+#ifdef ARDUINO_ARCH_ESP32
+  info[F("lockMiss")] = sample.lockMiss;
+#endif
+  info[F("discard")] = sample.discard;
+  info[F("gaps")] = sample.gaps;
+  info[F("lastGap")] = sample.lastGap;
+  info[F("longestGap")] = sample.longestGap;
+  info[F("recent50")] = sample.recent.shortGap;
+  info[F("recent250")] = sample.recent.mediumGap;
+  info[F("recent1000")] = sample.recent.longGap;
+  if (sample.push) info[F("age")] = uint32_t(sample.at - sample.lastPush);
+  if (sample.active && sample.bits) {
+    info[F("format")] = sample.rgbw ? (sample.bits == 16 ? F("RGBW64") : F("RGBW32")) : (sample.bits == 16 ? F("RGB48") : F("RGB24"));
+    info[F("fallback")] = sample.fallback;
+  }
+  if (!compact) return;
+
+  info[F("entryMiss")] = sample.entryMiss;
+  info[F("waitMax")] = sample.waitMax;
+  info[F("bursts")] = sample.entry.bursts;
+  if (bins) {
+    JsonArray bounds = info.createNestedArray(F("bounds"));
+    for (auto limit : DDP_BOUNDS) bounds.add(limit);
+  }
+  auto timing = [&](JsonObject out, const DdpTiming& t) {
+    out[F("n")] = t.count;
+    out[F("over250")] = t.over250;
+    out[F("over1000")] = t.over1000;
+    if (t.count) {
+      out[F("p95")] = t.percentile(95);
+      out[F("p99")] = t.percentile(99);
+      out[F("max")] = t.longest;
+      out[F("maxAge")] = uint32_t(sample.at - t.longestAt);
+      const auto peak = t.recentPeak(sample.at);
+      if (peak.gap) {
+        out[F("peak")] = peak.gap;
+        out[F("peakAge")] = uint32_t(sample.at - peak.at);
+      }
+    }
+    if (bins) {
+      JsonArray histogram = out.createNestedArray(F("bins"));
+      for (auto value : t.bins) histogram.add(value);
+    }
+  };
+  timing(info.createNestedObject(F("callback")), sample.entry);
+  timing(info.createNestedObject(F("locked")), sample.locked);
+  timing(info.createNestedObject(F("present")), sample.present);
 }
 
 /*
@@ -193,21 +353,8 @@ void serializeDdpStats(JsonObject root) {
 //DDP protocol support, called by handleE131Packet
 //handles RGB and RGBW data, including byte offsets inside a pixel
 static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender) {
-#ifdef ARDUINO_ARCH_ESP32
-  RealtimeBufferGuard rtGuard(5);
-  if (!rtGuard.locked) {
-    ddpLockMisses.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-#endif
+  const uint32_t arrival = millis();
   if (packetLen < DDP_HEADER_LEN) return; // too short to safely read any DDP header fields
-
-  // reject unsupported color data types (only RGB and RGBW are supported)
-  //uint8_t maskedType = p->dataType & 0x3F; // mask out custom and reserved flags, only type bits are relevant
-  //if (maskedType != DDP_TYPE_RGB24 && maskedType != DDP_TYPE_RGBW32) return;
-
-  // note: for maximum compatibility we do not reject unknonw or malformed data types but simply default to RGB24 and check there is enough data available in the packet to do so
-  //       also we assume 8bit per channel and currently do not support other bit depths
 
   // reject control, status and config packets (not implemented)
   if (p->destination == DDP_ID_CONTROL || p->destination == DDP_ID_STATUS || p->destination == DDP_ID_CONFIG) return;
@@ -230,9 +377,20 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender)
     return;
   }
 
+  recordDdpEntry(arrival);
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard rtGuard(5);
+  if (!rtGuard.locked) {
+    ddpLockMisses.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+#endif
+  const uint32_t ddpNowMs = millis();
+  ddpLocked.record(ddpNowMs);
+  ddpWaitMaxMs = std::max(ddpWaitMaxMs, uint32_t(ddpNowMs - arrival));
+
   // Expire sequence history independently of the display's indefinite live hold.
   // Invalid or rejected datagrams must not postpone a sender restart.
-  const uint32_t ddpNowMs = millis();
   const uint32_t gapMs = ddpNowMs - ddpLastRxMs;
   const bool sameSender = ddpPacketsRx && ddpSender == sender;
   constexpr uint16_t indefiniteHold = 65000, defaultExpiryMs = 2500;
@@ -343,8 +501,9 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender)
     }
   };
 
+  const bool updated = !realtimeOverride && (dataLen || ddpPending.used);
   if (!realtimeOverride) {
-    if (dataLen || ddpPending.used) {
+    if (updated) {
       realtimeHasWhite = ddpChannelsPerLed == 4;
       ddpBits = ddpIs16Bit ? 16 : 8;
       ddpRgbw = realtimeHasWhite;
@@ -365,6 +524,7 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender)
 
   ddpStream.seenPush |= push;
   if (!ddpStream.seenPush || push) { // if we've never seen a push, or this is one, render display
+    if (updated) ddpFrameReady = true;
     e131NewDataPushed = push;
     e131NewData = true;
     e131LastSequenceNumber[0] = sn;
