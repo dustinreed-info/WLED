@@ -11,6 +11,8 @@ static void reset() {
   realtimeFadeDir=RealtimeFadeDir::None; realtimeFadeStart=0; realtimeFadeDur=0;
   realtimeFadeFromBri16=0; realtimeFadeToBri16=0; realtimeFadeCurrBri16=0;
   lastRealtimePacketShowMs=0;
+  ddpRecent=DdpGaps{}; ddpDiscards=0; ddpGaps=0; ddpLastGapMs=0; ddpLongestGapMs=0;
+  ddpPushCount=0; ddpLastPushMs=0; realtimeTimeoutMs=2500; fakeTime=100;
   ddpPacketsRx=0; ddpDroppedSeq=0; ddpMaxGapMs=0; ddpLastRxMs=0;
   bri=77; briT=77; briLast=77; briT16=77<<8; briOld16=77<<8;
   transitionDelay=0; transitionStartTime=0; transitionActive=false; arlsForceMaxBri=false;
@@ -36,6 +38,81 @@ static e131_packet_t packet(uint32_t offset, bool white, const std::vector<byte>
 int main() {
   std::cout<<std::unitbuf;
   std::vector<std::pair<std::string,std::function<void()>>> cases;
+  cases.push_back({"a held stream accepts the first frame after a pause and records the whole gap", [] {
+    realtimeLock(65000,REALTIME_MODE_GENERIC);
+    auto p=packet(0,true,{10,11,12,13});
+    p.sequenceNum=6; handleDDPPacket(&p,14,1);
+    fakeTime+=2400; p.sequenceNum=3; p.data[0]=60;
+    handleDDPPacket(&p,14,1);
+    CHECK(ddpDroppedSeq==1 && R(strip.colors[0])==10);
+    fakeTime+=2600; handleDDPPacket(&p,14,1);
+    CHECK(ddpPacketsRx==2 && R(strip.colors[0])==60 && ddpLastGapMs==5000 && ddpMaxGapMs==0);
+    CHECK(ddpRecent.recent(fakeTime).longGap==1);
+    exitRealtime(); fakeTime+=6000; p.sequenceNum=1; handleDDPPacket(&p,14,1);
+    CHECK(ddpGaps==2 && ddpLongestGapMs==6000 && ddpPacketsRx==3);
+    CHECK(!ddpRecent.recent(fakeTime+60000).shortGap);
+  }});
+  cases.push_back({"DDP wrap, sender changes, sequence zero and malformed packets", [] {
+    auto p=packet(0,false,{42,11,12});
+    fakeTime=UINT32_MAX-70; p.sequenceNum=15; handleDDPPacket(&p,13,1);
+    fakeTime+=80; p.sequenceNum=1; handleDDPPacket(&p,13,1);
+    p.sequenceNum=15; handleDDPPacket(&p,12,2); handleDDPPacket(&p,13,1);
+    CHECK(ddpDroppedSeq==1 && ddpPacketsRx==2 && ddpLastGapMs==80);
+    handleDDPPacket(&p,13,2); CHECK(ddpPacketsRx==3);
+    p.sequenceNum=0; handleDDPPacket(&p,13,2);
+    p.sequenceNum=14; handleDDPPacket(&p,13,2);
+    CHECK(ddpPacketsRx==5);
+    fakeTime+=251; handleDDPPacket(&p,13,2);
+    auto counts=ddpRecent.recent(fakeTime);
+    CHECK(counts.shortGap==2 && counts.mediumGap==1 && !counts.longGap);
+  }});
+  for (unsigned bytes : {6u,8u}) {
+    cases.push_back({bytes==8 ? "RGBW64 frame integrity at 180/181 LEDs" : "RGB48 frame integrity at 240/241 LEDs", [bytes] {
+      const unsigned boundary=1440/bytes;
+      strip.resizePixels(boundary);
+      auto first=packet(0,false,std::vector<byte>(1440,10));
+      auto last=packet(1440,false,std::vector<byte>(bytes,11));
+      first.dataType=last.dataType=bytes==8 ? 0x1C : 0x0C;
+      first.sequenceNum=15; handleDDPPacket(&first,1450);
+      CHECK(R(strip.colors[boundary-1])==10 && !ddpPending.used);
+      exitRealtime(); strip.resizePixels(boundary+1);
+      first.flags&=~DDP_FLAGS_PUSH;
+      auto head=[&](byte seq, byte red) {
+        first.sequenceNum=seq; first.data[0]=red; handleDDPPacket(&first,1450);
+      };
+      auto tail=[&](byte seq, byte red) {
+        last.sequenceNum=seq; last.data[0]=red; handleDDPPacket(&last,10+bytes);
+      };
+      head(1,10); tail(1,11); head(2,50); tail(3,91);
+      CHECK(R(strip.colors[0])==10 && R(strip.colors[boundary])==11 && ddpDiscards==1);
+      head(4,120); tail(4,121); head(4,99); tail(4,99);
+      CHECK(R(strip.colors[0])==120 && R(strip.colors[boundary])==121);
+      tail(5,70); head(5,71); head(6,80);
+      auto end=packet(0,false,{}); end.sequenceNum=6; handleDDPPacket(&end,10);
+      CHECK(R(strip.colors[0])==120 && R(strip.colors[boundary])==121);
+      head(7,90); last.flags&=~DDP_FLAGS_PUSH; tail(7,91);
+      end.sequenceNum=7; handleDDPPacket(&end,10);
+      CHECK(R(strip.colors[0])==90 && R(strip.colors[boundary])==91);
+      last.flags|=DDP_FLAGS_PUSH;
+      fakeTime+=5000; failSerialAllocation=true;
+      head(3,10); tail(3,11); CHECK(R(strip.colors[0])==90 && R(strip.colors[boundary])==91);
+      failSerialAllocation=false;
+      head(4,20); tail(4,21); CHECK(R(strip.colors[0])==20 && R(strip.colors[boundary])==21);
+    }});
+  }
+  cases.push_back({"sequence-per-packet senders retain sparse updates and source changes clear pending bytes", [] {
+    strip.resizePixels(181);
+    auto first=packet(0,true,std::vector<byte>(1440,10)); first.dataType=0x1C;
+    auto last=packet(1440,true,std::vector<byte>(8,11)); last.dataType=0x1C;
+    first.flags&=~DDP_FLAGS_PUSH;
+    first.sequenceNum=1; last.sequenceNum=2;
+    handleDDPPacket(&first,1450,1); handleDDPPacket(&last,18,1);
+    last.sequenceNum=3; last.data[0]=19; handleDDPPacket(&last,18,1);
+    CHECK(R(strip.colors[180])==19);
+    first.sequenceNum=4; first.data[0]=50; handleDDPPacket(&first,1450,1);
+    last.sequenceNum=1; last.data[0]=22; handleDDPPacket(&last,18,2);
+    CHECK(R(strip.colors[0])==10 && R(strip.colors[180])==22);
+  }});
   cases.push_back({"RGBW64 stays complete during dither refresh before PUSH", [] {
     strip.resizePixels(181); fakeTime=100; BusManager::ditherRefreshNeeded=true;
     auto first=packet(0,true,std::vector<byte>(1440,10)); first.dataType=0x1C;

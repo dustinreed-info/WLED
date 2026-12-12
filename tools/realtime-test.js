@@ -73,7 +73,7 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
   source += extract(udp, 'void setRealtimePixel16(') + '\n';
   if (udp.includes('uint32_t getRealtimePixel(')) source += extract(udp, 'uint32_t getRealtimePixel(') + '\n';
   source += ddp.slice(ddp.indexOf('static uint32_t ddpPacketsRx'), ddp.indexOf('void serializeDdpStats('));
-  source += extract(ddp, 'static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {') + '\n';
+  source += extract(ddp, 'static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender) {') + '\n';
   source += extract(serial, 'enum class AdaState') + ';\n';
   source += serial.split('\n').filter(line => /^static constexpr .* TPM2_/.test(line)).join('\n') + '\n';
   if (serial.includes('static AdaState getSerialHeaderState(')) source += extract(serial, 'static AdaState getSerialHeaderState(') + '\n';

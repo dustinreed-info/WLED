@@ -76,7 +76,13 @@ namespace BusManager {
   void updateGammaUse(bool = false) {}
 }
 uint32_t realtimeTimeout=0, realtimeTimeoutMs=2500;
-std::array<byte,4> realtimeIP{};
+struct {
+  byte address[4]{};
+  byte& operator[](size_t i) { return address[i]; }
+  void operator=(uint32_t ip) { memcpy(address, &ip, 4); }
+} realtimeIP;
+struct e131_packet_t;
+static void handleDDPPacket(e131_packet_t*, size_t, uint32_t sender = 0);
 byte interfaceUpdateCallMode=CALL_MODE_INIT;
 void updateInterfaces(byte) {}
 int arlsOffset=0;

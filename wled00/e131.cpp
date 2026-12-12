@@ -1,11 +1,14 @@
 #include "wled.h"
+#ifdef ARDUINO_ARCH_ESP32
+#include <atomic>
+#endif
 
 #define MAX_3_CH_LEDS_PER_UNIVERSE 170
 #define MAX_4_CH_LEDS_PER_UNIVERSE 128
 #define MAX_CHANNELS_PER_UNIVERSE 512
 
 // forward declarations
-static void handleDDPPacket(e131_packet_t* p, size_t packetLen);
+static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender);
 static void handleArtnetPollReply(IPAddress ipAddress);
 static void prepareArtnetPollReply(ArtPollReply *reply);
 static void sendArtnetPollReply(ArtPollReply *reply, IPAddress ipAddress, uint16_t portAddress);
@@ -23,6 +26,91 @@ static uint32_t ddpLastRxMs = 0;
 static uint32_t ddpPushCount = 0, ddpLastPushMs = 0;
 static byte ddpBits = 0;
 static bool ddpRgbw = false;
+static uint32_t ddpSender, ddpDiscards, ddpGaps, ddpLastGapMs, ddpLongestGapMs;
+#ifdef ARDUINO_ARCH_ESP32
+static std::atomic<uint32_t> ddpLockMisses{0};
+#endif
+
+// Six ten-second buckets keep recent counts bounded without logging every frame.
+struct DdpGaps {
+  struct Counts { uint16_t shortGap = 0, mediumGap = 0, longGap = 0; };
+  Counts buckets[6];
+  uint32_t start = 0;
+  byte index = 0;
+
+  void advance(uint32_t now) {
+    const uint32_t steps = (now - start) / 10000;
+    start += steps * 10000;
+    for (unsigned i = 0; i < steps && i < 6; ++i) {
+      index = (index + 1) % 6;
+      buckets[index] = {};
+    }
+  }
+
+  void record(uint32_t now, uint32_t gap) {
+    if (gap <= 50) return;
+    advance(now);
+    ++ddpGaps;
+    ddpLastGapMs = gap;
+    ddpLongestGapMs = std::max(ddpLongestGapMs, gap);
+    ++buckets[index].shortGap;
+    if (gap > 250) ++buckets[index].mediumGap;
+    if (gap > 1000) ++buckets[index].longGap;
+  }
+
+  Counts recent(uint32_t now) {
+    advance(now);
+    Counts sum;
+    for (const auto& bucket : buckets) {
+      sum.shortGap += bucket.shortGap;
+      sum.mediumGap += bucket.mediumGap;
+      sum.longGap += bucket.longGap;
+    }
+    return sum;
+  }
+};
+static DdpGaps ddpRecent;
+
+// HyperHDR uses one sequence per frame and full 1440-byte chunks. Learn that
+// convention only after a complete frame. Sequence-per-packet and unnumbered
+// senders keep the sparse channel update rules. A dedicated receiver can set
+// WLED_DDP_FULL_FRAMES to 1 (strict from startup) or 0 (always sparse).
+struct DdpStream {
+  bool seenPush = false;
+  byte fullFormat = 0, sequence = 0, format = 0;
+  uint32_t covered = 0;
+
+  bool strict(byte type, byte sn, uint32_t frameBytes) const {
+#ifdef WLED_DDP_FULL_FRAMES
+    return WLED_DDP_FULL_FRAMES && sn && frameBytes > 1440;
+#else
+    return sn && frameBytes > 1440 && fullFormat && fullFormat == type;
+#endif
+  }
+
+  bool track(byte type, byte sn, uint32_t offset, uint16_t len, bool push, uint32_t frameBytes) {
+    const bool requireFrame = strict(type, sn, frameBytes);
+    if (!offset && len) {
+      covered = 0;
+      sequence = sn;
+      format = type;
+    }
+    const bool contiguous = sn && sn == sequence && type == format &&
+      (!len || offset == covered) && covered <= frameBytes && len <= frameBytes - covered;
+    if (contiguous) covered += len;
+    if (push) {
+      const bool complete = contiguous && covered == frameBytes;
+      if (complete && frameBytes > 1440) fullFormat = type;
+      sequence = 0;
+      return !requireFrame || complete;
+    }
+    // Only learn from the fork's chunk size. In strict mode any contiguous
+    // partition is valid, including a separate empty PUSH at the end.
+    if (!contiguous || (!requireFrame && len != 1440)) sequence = 0;
+    return !requireFrame || contiguous;
+  }
+};
+static DdpStream ddpStream;
 
 // Keep the last displayed buffer immutable between datagrams. Record offsets as
 // well as bytes because a sender may update just part of an RGBW pixel.
@@ -32,12 +120,16 @@ struct DdpPending {
   byte format = 0;
   bool failed = false;
 
-  void discard() { used = 0; failed = false; }
+  void discard(bool applied = false) {
+    if (!applied && (used || failed)) ++ddpDiscards;
+    used = 0;
+    failed = false;
+  }
 
   void append(uint32_t offset, const uint8_t *data, uint16_t len, byte type) {
     if (failed || !len) return;
     format = type;
-    if (!capacity) {
+    if (!bytes) {
       // One RGBW64 frame plus space for sparse datagram headers.
       capacity = size_t(strip.getLengthTotal()) * 9U + 64U;
       bytes = static_cast<uint8_t*>(allocate_buffer(capacity, BFRALLOC_PREFER_PSRAM));
@@ -57,6 +149,8 @@ struct DdpPending {
 static DdpPending ddpPending;
 
 void clearDdpPending() {
+  ddpPending.discard();
+  ddpStream = DdpStream{};
   p_free(ddpPending.bytes);
   ddpPending = DdpPending{};
 }
@@ -65,13 +159,26 @@ void serializeDdpStats(JsonObject root) {
 #ifdef ARDUINO_ARCH_ESP32
   RealtimeBufferGuard guard;
   if (!guard.locked) return;
-#endif
+  if (!ddpPacketsRx && !ddpLockMisses.load(std::memory_order_relaxed)) return;
+#else
   if (!ddpPacketsRx) return;
+#endif
   JsonObject info = root.createNestedObject(F("ddp"));
   info[F("rx")] = ddpPacketsRx;
   info[F("drop")] = ddpDroppedSeq;
   info[F("maxgap")] = ddpMaxGapMs;
   info[F("push")] = ddpPushCount;
+#ifdef ARDUINO_ARCH_ESP32
+  info[F("lockMiss")] = ddpLockMisses.load(std::memory_order_relaxed);
+#endif
+  info[F("discard")] = ddpDiscards;
+  info[F("gaps")] = ddpGaps;
+  info[F("lastGap")] = ddpLastGapMs;
+  info[F("longestGap")] = ddpLongestGapMs;
+  const auto recent = ddpRecent.recent(millis());
+  info[F("recent50")] = recent.shortGap;
+  info[F("recent250")] = recent.mediumGap;
+  info[F("recent1000")] = recent.longGap;
   if (ddpPushCount) info[F("age")] = uint32_t(millis() - ddpLastPushMs);
   if (realtimeMode == REALTIME_MODE_DDP && ddpBits) {
     info[F("format")] = ddpRgbw ? (ddpBits == 16 ? F("RGBW64") : F("RGBW32")) : (ddpBits == 16 ? F("RGB48") : F("RGB24"));
@@ -85,14 +192,14 @@ void serializeDdpStats(JsonObject root) {
 
 //DDP protocol support, called by handleE131Packet
 //handles RGB and RGBW data, including byte offsets inside a pixel
-static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
-  static bool ddpSeenPush = false;  // have we seen a push yet?
+static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender) {
 #ifdef ARDUINO_ARCH_ESP32
   RealtimeBufferGuard rtGuard(5);
-  if (!rtGuard.locked) return;
+  if (!rtGuard.locked) {
+    ddpLockMisses.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
 #endif
-  int lastPushSeq = realtimeMode == REALTIME_MODE_DDP ? e131LastSequenceNumber[0] : 0;
-
   if (packetLen < DDP_HEADER_LEN) return; // too short to safely read any DDP header fields
 
   // reject unsupported color data types (only RGB and RGBW are supported)
@@ -111,32 +218,8 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   bool push = p->flags & DDP_FLAGS_PUSH; // push flag means "render now"
   if (!push && (p->flags & DDP_FLAGS_STORAGE)) return; // reject "from storage" flag but still let the push flag pass if set along with it
 
-  //reject late packets belonging to previous frame (assuming 4 packets max. before push, if more are used and packets are very late, they are still accepted)
-  if (e131SkipOutOfSequence && lastPushSeq) {
-    int sn = p->sequenceNum & 0xF; // sequence number is 4 bits, 1-15, 0 means unused
-    if (sn) {
-      if (lastPushSeq > 5) {
-        if (sn > (lastPushSeq -5) && sn < lastPushSeq) { ddpDroppedSeq++; return; }
-      } else {
-        if (sn > (10 + lastPushSeq) || sn < lastPushSeq) { ddpDroppedSeq++; return; }
-      }
-    }
-  }
-
-  // An empty PUSH may carry the default type even after a high precision frame.
-  const byte dataType = (!p->dataLen && push && ddpPending.used)
-    ? ddpPending.format
-    : p->dataType;
-  const uint8_t ddpTypeBits = (dataType & 0b00111000) >> 3;
-  const uint8_t ddpSizeBits = dataType & 0b00000111;
-  const bool ddpIs16BitRgb  = (ddpTypeBits == 0b001 && ddpSizeBits == 0b100); // DDP RGB 16-bit (0x0C, 6 bytes/LED big-endian)
-  const bool ddpIs16BitRgbw = (ddpTypeBits == 0b011 && ddpSizeBits == 0b100); // DDP RGBW 16-bit (0x1C, 8 bytes/LED big-endian)
-  const bool ddpIs16Bit = ddpIs16BitRgb || ddpIs16BitRgbw;
-  unsigned ddpChannelsPerLed = (ddpTypeBits == 0b011) ? 4 : 3; // RGBW or RGB
-  const unsigned ddpBytesPerLed = ddpIs16Bit ? (ddpChannelsPerLed * 2U) : ddpChannelsPerLed;
-
-  uint32_t channelOffset = ntohl(p->channelOffset);
-  uint16_t dataLen = htons(p->dataLen);
+  const uint32_t channelOffset = ntohl(p->channelOffset);
+  const uint16_t dataLen = ntohs(p->dataLen);
   uint8_t* data = p->data;
   unsigned c = 0;
   if (p->flags & DDP_FLAGS_TIME) c = 4; //packet has timecode flag, we do not support it, but data starts 4 bytes later
@@ -147,25 +230,53 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     return;
   }
 
-  if (realtimeMode != REALTIME_MODE_DDP) {
-    clearDdpPending();
-    ddpBits = 0;
-    // A new stream must not inherit the old sender's sequence or push state.
-    ddpSeenPush = false;
-    e131LastSequenceNumber[0] = 0;
-    ddpLastRxMs = 0;
-  }
+  // Expire sequence history independently of the display's indefinite live hold.
+  // Invalid or rejected datagrams must not postpone a sender restart.
   const uint32_t ddpNowMs = millis();
-  if (ddpLastRxMs != 0) {
-    const uint32_t gapMs = ddpNowMs - ddpLastRxMs;
-    if (gapMs <= realtimeTimeoutMs && gapMs > ddpMaxGapMs) ddpMaxGapMs = gapMs;
+  const uint32_t gapMs = ddpNowMs - ddpLastRxMs;
+  const bool sameSender = ddpPacketsRx && ddpSender == sender;
+  constexpr uint16_t indefiniteHold = 65000, defaultExpiryMs = 2500;
+  const uint32_t expiry = realtimeTimeoutMs == indefiniteHold ? defaultExpiryMs : realtimeTimeoutMs;
+  const bool active = sameSender && realtimeMode == REALTIME_MODE_DDP;
+  if (!active || gapMs >= expiry) {
+    // Keep the learned packet convention for a returning sender while held.
+    const byte fullFormat = active ? ddpStream.fullFormat : 0;
+    clearDdpPending();
+    ddpStream.fullFormat = fullFormat;
+    ddpBits = 0;
+    e131LastSequenceNumber[0] = 0;
   }
+  const byte sn = p->sequenceNum & 0x0F;
+  const byte last = e131LastSequenceNumber[0];
+  if (e131SkipOutOfSequence && last && sn) {
+    // Sequence 0 disables ordering. The other values wrap from 15 to 1.
+    const byte behind = (last + 15 - sn) % 15;
+    if (behind && behind <= 4) { ++ddpDroppedSeq; return; }
+  }
+  const byte format = (!dataLen && push && ddpPending.used) ? ddpPending.format : p->dataType & 0x3F;
+  const bool ddpIs16BitRgbw = format == 0x1C;
+  const bool ddpIs16Bit = ddpIs16BitRgbw || format == 0x0C;
+  const unsigned ddpChannelsPerLed = (format & 0x38) == 0x18 ? 4 : 3;
+  const unsigned ddpBytesPerLed = ddpIs16Bit ? ddpChannelsPerLed * 2U : ddpChannelsPerLed;
+  const uint32_t frameBytes = strip.getLengthTotal() * ddpBytesPerLed;
+
+  const bool strict = ddpStream.strict(format, sn, frameBytes);
+  if (strict && sn == last && e131SkipOutOfSequence) {
+    ++ddpDroppedSeq;
+    return;
+  }
+  if (sameSender) ddpRecent.record(ddpNowMs, gapMs);
+  if (active && gapMs <= realtimeTimeoutMs && gapMs > ddpMaxGapMs) ddpMaxGapMs = gapMs;
+  realtimeIP = sender;
+  ddpSender = sender;
   ddpLastRxMs = ddpNowMs;
-  ddpPacketsRx++;
+  ++ddpPacketsRx;
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
-  const byte format = dataType & 0x3F;
-  if (realtimeOverride || (dataLen && (channelOffset == 0 || ddpPending.format != format))) ddpPending.discard();
-  if (!realtimeOverride && ddpSeenPush && !push) {
+
+  if (realtimeOverride || (dataLen && (!channelOffset || ddpPending.format != format))) ddpPending.discard();
+  const bool valid = frameBytes <= 1440 || ddpStream.track(format, sn, channelOffset, dataLen, push, frameBytes);
+  if (!push && !realtimeOverride && (ddpStream.seenPush || strict)) {
+    if (!valid) ddpPending.failed = true;
     ddpPending.append(channelOffset, data + c, dataLen, format);
     return;
   }
@@ -173,7 +284,8 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     ++ddpPushCount;
     ddpLastPushMs = ddpNowMs;
   }
-  if (ddpPending.failed) {
+  if (!valid || ddpPending.failed) {
+    ddpPending.failed = true;
     ddpPending.discard();
     return;
   }
@@ -247,16 +359,15 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
       apply(offset, ddpPending.bytes + pos, len);
       pos += len;
     }
-    ddpPending.discard();
+    ddpPending.discard(true);
     if (dataLen) apply(channelOffset, data + c, dataLen);
   }
 
-  ddpSeenPush |= push;
-  if (!ddpSeenPush || push) { // if we've never seen a push, or this is one, render display
+  ddpStream.seenPush |= push;
+  if (!ddpStream.seenPush || push) { // if we've never seen a push, or this is one, render display
     e131NewDataPushed = push;
     e131NewData = true;
-    int sn = p->sequenceNum & 0xF;
-    if (sn) e131LastSequenceNumber[0] = sn;
+    e131LastSequenceNumber[0] = sn;
   }
 }
 
@@ -303,8 +414,7 @@ void handleE131Packet(e131_packet_t* p, IPAddress clientIP, byte protocol, size_
       if (p->priority < highPriority.get()) return;
     }
   } else { //DDP
-    realtimeIP = clientIP;
-    handleDDPPacket(p, packetLen);
+    handleDDPPacket(p, packetLen, uint32_t(clientIP));
     return;
   }
 
