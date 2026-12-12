@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <arpa/inet.h>
+#include <cstring>
 using byte=uint8_t;
 #define F(s) s
 #define PSTR(s) s

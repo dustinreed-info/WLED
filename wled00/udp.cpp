@@ -515,6 +515,7 @@ void exitRealtime() {
   {
 #ifdef ARDUINO_ARCH_ESP32
     RealtimeBufferGuard rtGuard(10);
+    if (!rtGuard.locked) return;
 #endif
     realtimeFadeDir = RealtimeFadeDir::None;
     realtimeFadeDur = 0;
@@ -523,6 +524,7 @@ void exitRealtime() {
     realtimeTimeout = 0; // cancel realtime mode immediately
     realtimeMode = REALTIME_MODE_INACTIVE; // inform UI immediately
     realtimeHasWhite = false;
+    clearDdpPending();
     strip.clearRealtimeRgb16();
     e131NewData = false;
     e131NewDataPushed = false;
@@ -605,7 +607,16 @@ void handleNotifications()
 #endif
 
   // Advance smooth wake-in ramp while realtime frames are arriving.
+  {
+#ifdef ARDUINO_ARCH_ESP32
+  // Treat frame readiness, brightness and presentation as one operation.
+  // Leave any queued frame untouched when a packet is still being decoded.
+  RealtimeBufferGuard presentGuard;
+  if (presentGuard.locked) {
+#endif
   if (realtimeFadeDir == RealtimeFadeDir::In && realtimeMode) {
+    // Schedule the final step too, even when the sender sent only one frame.
+    if (!useMainSegmentOnly && !realtimeOverride) e131NewData = true;
     const uint32_t elapsed = millis() - realtimeFadeStart;
     if (elapsed >= realtimeFadeDur || realtimeFadeDur == 0) {
       realtimeFadeDir = RealtimeFadeDir::None;
@@ -680,6 +691,11 @@ void handleNotifications()
         }
       }
     }
+  }
+
+#ifdef ARDUINO_ARCH_ESP32
+  }
+#endif
   }
 
   //receive UDP notifications

@@ -62,6 +62,7 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
   source += extract(udp, 'static void parseNotifyPacket(') + '\n';
   source += extract(udp, 'static inline uint16_t realtimeTargetBri16(') + '\n';
   source += extract(udp, 'void realtimeLock(') + '\n';
+  source += 'void clearDdpPending();\n';
   source += extract(udp, 'void exitRealtime(') + '\n';
   const maintenanceStart = udp.indexOf('  // Advance smooth wake-in ramp', udp.indexOf('void handleNotifications('));
   const maintenanceEnd = udp.indexOf('  //receive UDP notifications', maintenanceStart);
@@ -71,7 +72,7 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
   source += extract(udp, 'void setRealtimePixel(') + '\n';
   source += extract(udp, 'void setRealtimePixel16(') + '\n';
   if (udp.includes('uint32_t getRealtimePixel(')) source += extract(udp, 'uint32_t getRealtimePixel(') + '\n';
-  source += ddp.split('\n').filter(line => /^static uint32_t ddp(?:PacketsRx|DroppedSeq|MaxGapMs|LastRxMs)/.test(line)).join('\n') + '\n';
+  source += ddp.slice(ddp.indexOf('static uint32_t ddpPacketsRx'), ddp.indexOf('void serializeDdpStats('));
   source += extract(ddp, 'static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {') + '\n';
   source += extract(serial, 'enum class AdaState') + ';\n';
   source += serial.split('\n').filter(line => /^static constexpr .* TPM2_/.test(line)).join('\n') + '\n';

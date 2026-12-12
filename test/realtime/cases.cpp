@@ -1,5 +1,6 @@
 #define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while(0)
 static void reset() {
+  clearDdpPending();
   serialFrame.clear();
   failSerialAllocation=false; serialAllocations=0; serialFrees=0; lastSerialAllocationSize=0; errorFlag=0;
   serialCanRX=true; serialCanTX=true; Serial.connected=true;
@@ -35,6 +36,47 @@ static e131_packet_t packet(uint32_t offset, bool white, const std::vector<byte>
 int main() {
   std::cout<<std::unitbuf;
   std::vector<std::pair<std::string,std::function<void()>>> cases;
+  cases.push_back({"RGBW64 stays complete during dither refresh before PUSH", [] {
+    strip.resizePixels(181); fakeTime=100; BusManager::ditherRefreshNeeded=true;
+    auto first=packet(0,true,std::vector<byte>(1440,10)); first.dataType=0x1C;
+    auto last=packet(1440,true,std::vector<byte>(8,11)); last.dataType=0x1C;
+    first.flags &= ~DDP_FLAGS_PUSH;
+    handleDDPPacket(&first,1450); handleDDPPacket(&last,18);
+    checkRealtimeMaintenance();
+    first.data[0]=50; last.data[0]=51; fakeTime=108;
+    handleDDPPacket(&first,1450); checkRealtimeMaintenance();
+    CHECK(R(strip.shown[0])==10 && R(strip.shown[180])==11);
+    handleDDPPacket(&last,18); fakeTime=120; checkRealtimeMaintenance();
+    CHECK(R(strip.shown[0])==50 && R(strip.shown[180])==51);
+    first.data[0]=80; handleDDPPacket(&first,1450);
+    first.data[0]=90; handleDDPPacket(&first,1450);
+    auto end=packet(0,false,{}); handleDDPPacket(&end,10);
+    CHECK(R(strip.colors[0])==90 && strip.hasRealtimeRgb16());
+  }});
+  cases.push_back({"failed staging leaves the previous frame intact", [] {
+    auto first=packet(0,true,{11,22,33,44}); handleDDPPacket(&first,14);
+    failSerialAllocation=true;
+    first.flags &= ~DDP_FLAGS_PUSH; first.data[0]=88; handleDDPPacket(&first,14);
+    auto last=packet(4,true,{55,66,77,88}); handleDDPPacket(&last,14);
+    CHECK(R(strip.colors[0])==11 && !strip.colors[1]);
+  }});
+  cases.push_back({"low memory retries precision buffer only after stream reset", [] {
+    strip.resizePixels(165); failSerialAllocation=true;
+    auto p=packet(0,true,std::vector<byte>(1320,123)); p.dataType=0x1C;
+    handleDDPPacket(&p,1330); handleDDPPacket(&p,1330);
+    CHECK(serialAllocations==1 && !strip.hasRealtimeRgb16() && R(strip.colors[164])==123);
+    exitRealtime(); failSerialAllocation=false;
+    handleDDPPacket(&p,1330); CHECK(strip.hasRealtimeRgb16());
+  }});
+  cases.push_back({"one packet wake-in presents the final brightness after a busy bus", [] {
+    fakeTime=100; bri=0; briT16=0; briLast=180; transitionDelay=700;
+    auto p=packet(0,false,{80,40,20}); handleDDPPacket(&p,13);
+    checkRealtimeMaintenance(); CHECK(strip.shows==1);
+    auto deadline=realtimeTimeout; BusManager::busesReady=false;
+    fakeTime=400; checkRealtimeMaintenance(); BusManager::busesReady=true;
+    fakeTime=410; checkRealtimeMaintenance();
+    CHECK(strip.shows==2 && strip.lastBri16==(180U<<8) && realtimeTimeout==deadline);
+  }});
   cases.push_back({"ordinary DDP RGBW retains all four channels", [] {
     auto p=packet(0,true,{11,22,33,44,55,66,77,88});
     handleDDPPacket(&p,DDP_HEADER_LEN+8);

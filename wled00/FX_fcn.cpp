@@ -1417,7 +1417,9 @@ void WS2812FX::finalizeInit() {
 void WS2812FX::updatePixelBuffer() {
 #ifdef ARDUINO_ARCH_ESP32
   RealtimeBufferGuard rtGuard(20);
+  if (!rtGuard.locked) return;
 #endif
+  clearDdpPending();
   p_free(_pixels); // using realloc on large buffers can cause additional fragmentation instead of reducing it
   _pixels = nullptr;
   p_free(_realtimeRgb16);
@@ -1912,6 +1914,10 @@ void WS2812FX::blendSegment(const Segment &topSegment) const {
 }
 
 void WS2812FX::show() {
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard frameGuard;
+  if (!frameGuard.locked) return;
+#endif
   #ifndef WLED_DISABLE_GLOBAL_PIXELBUFFER
   if (!_pixels) {
     DEBUGFX_PRINTLN(F("Error: no _pixels!"));
@@ -1985,9 +1991,6 @@ void WS2812FX::show() {
   if (cctFromRgb) BusManager::setSegmentCCT(-1);
   else if (!_pixelCCT) BusManager::setSegmentCCT(uniformCCT, correctWB); // uniform CCT: set once before loop
 
-#ifdef ARDUINO_ARCH_ESP32
-  const bool realtimeLocked = (realtimeMode != REALTIME_MODE_INACTIVE) && takeRealtimeLock(5);
-#endif
   const bool useRealtimeRgb16 = (!renderSegments && _realtimeRgb16 != nullptr && _realtimeRgb16Len >= totalLen);
   for (size_t i = 0; i < totalLen; i++) {
     // when correctWB is true setSegmentCCT() will convert CCT into K with which we can then
@@ -2003,9 +2006,6 @@ void WS2812FX::show() {
       BusManager::setPixelColor(getMappedPixelIndex(i), c);
     }
   }
-#ifdef ARDUINO_ARCH_ESP32
-  if (realtimeLocked) giveRealtimeLock();
-#endif
   Bus::setCCT(oldCCT);  // restore old CCT for ABL adjustments
 
   p_free(_pixelCCT);
@@ -2043,10 +2043,11 @@ void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, u
   if (useMainSegmentOnly) return;
   const uint16_t totalLen = getLengthTotal();
   if (i >= totalLen) return;
-  if (!_realtimeRgb16 || _realtimeRgb16Len != totalLen) {
+  if (_realtimeRgb16Len != totalLen) {
     p_free(_realtimeRgb16);
     _realtimeRgb16 = static_cast<uint16_t*>(allocate_buffer((size_t)totalLen * 4U * sizeof(uint16_t), BFRALLOC_PREFER_PSRAM | BFRALLOC_CLEAR));
-    _realtimeRgb16Len = _realtimeRgb16 ? totalLen : 0;
+    // Remember failed allocations until the stream ends or the strip changes size.
+    _realtimeRgb16Len = totalLen;
   }
   if (_realtimeRgb16 && i < _realtimeRgb16Len) {
     const size_t base = (size_t)i * 4U;
@@ -2058,10 +2059,10 @@ void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, u
 }
 
 void WS2812FX::clearRealtimeRgb16() {
+  _realtimeRgb16Len = 0;
   if (_realtimeRgb16) {
     p_free(_realtimeRgb16);
     _realtimeRgb16 = nullptr;
-    _realtimeRgb16Len = 0;
   }
 }
 
@@ -2398,6 +2399,10 @@ void WS2812FX::printSize() {
 // if this is a matrix set-up and default ledmap.json file does not exist, create mapping table using setUpMatrix() from panel information
 // WARNING: effect drawing has to be suspended (strip.suspend()) or must be called from loop() context
 bool WS2812FX::deserializeMap(unsigned n) {
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard mappingGuard(20);
+  if (!mappingGuard.locked) return false;
+#endif
   char fileName[32];
   strcpy_P(fileName, PSTR("/ledmap"));
   if (n) sprintf(fileName +7, "%d", n);

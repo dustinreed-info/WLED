@@ -20,10 +20,63 @@ static uint32_t ddpDroppedSeq = 0;
 static uint32_t ddpMaxGapMs = 0;
 static uint32_t ddpLastRxMs = 0;
 
-void getDdpStats(uint32_t &rx, uint32_t &dropSeq, uint32_t &maxGapMs) {
-  rx = ddpPacketsRx;
-  dropSeq = ddpDroppedSeq;
-  maxGapMs = ddpMaxGapMs;
+static uint32_t ddpPushCount = 0, ddpLastPushMs = 0;
+static byte ddpBits = 0;
+static bool ddpRgbw = false;
+
+// Keep the last displayed buffer immutable between datagrams. Record offsets as
+// well as bytes because a sender may update just part of an RGBW pixel.
+struct DdpPending {
+  uint8_t *bytes = nullptr;
+  size_t capacity = 0, used = 0;
+  byte format = 0;
+  bool failed = false;
+
+  void discard() { used = 0; failed = false; }
+
+  void append(uint32_t offset, const uint8_t *data, uint16_t len, byte type) {
+    if (failed || !len) return;
+    format = type;
+    if (!capacity) {
+      // One RGBW64 frame plus space for sparse datagram headers.
+      capacity = size_t(strip.getLengthTotal()) * 9U + 64U;
+      bytes = static_cast<uint8_t*>(allocate_buffer(capacity, BFRALLOC_PREFER_PSRAM));
+    }
+    if (!bytes || capacity - used < size_t(len) + sizeof(offset) + sizeof(len)) {
+      failed = true;
+      return;
+    }
+    memcpy(bytes + used, &offset, sizeof(offset));
+    used += sizeof(offset);
+    memcpy(bytes + used, &len, sizeof(len));
+    used += sizeof(len);
+    memcpy(bytes + used, data, len);
+    used += len;
+  }
+};
+static DdpPending ddpPending;
+
+void clearDdpPending() {
+  p_free(ddpPending.bytes);
+  ddpPending = DdpPending{};
+}
+
+void serializeDdpStats(JsonObject root) {
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard guard;
+  if (!guard.locked) return;
+#endif
+  if (!ddpPacketsRx) return;
+  JsonObject info = root.createNestedObject(F("ddp"));
+  info[F("rx")] = ddpPacketsRx;
+  info[F("drop")] = ddpDroppedSeq;
+  info[F("maxgap")] = ddpMaxGapMs;
+  info[F("push")] = ddpPushCount;
+  if (ddpPushCount) info[F("age")] = uint32_t(millis() - ddpLastPushMs);
+  if (realtimeMode == REALTIME_MODE_DDP && ddpBits) {
+    info[F("format")] = ddpRgbw ? (ddpBits == 16 ? F("RGBW64") : F("RGBW32")) : (ddpBits == 16 ? F("RGB48") : F("RGB24"));
+    info[F("fallback")] = ddpBits == 16 && !strip.hasRealtimeRgb16();
+  }
 }
 
 /*
@@ -34,6 +87,10 @@ void getDdpStats(uint32_t &rx, uint32_t &dropSeq, uint32_t &maxGapMs) {
 //handles RGB and RGBW data, including byte offsets inside a pixel
 static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   static bool ddpSeenPush = false;  // have we seen a push yet?
+#ifdef ARDUINO_ARCH_ESP32
+  RealtimeBufferGuard rtGuard(5);
+  if (!rtGuard.locked) return;
+#endif
   int lastPushSeq = realtimeMode == REALTIME_MODE_DDP ? e131LastSequenceNumber[0] : 0;
 
   if (packetLen < DDP_HEADER_LEN) return; // too short to safely read any DDP header fields
@@ -66,8 +123,12 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     }
   }
 
-  const uint8_t ddpTypeBits = (p->dataType & 0b00111000) >> 3;
-  const uint8_t ddpSizeBits = p->dataType & 0b00000111;
+  // An empty PUSH may carry the default type even after a high precision frame.
+  const byte dataType = (!p->dataLen && push && ddpPending.used)
+    ? ddpPending.format
+    : p->dataType;
+  const uint8_t ddpTypeBits = (dataType & 0b00111000) >> 3;
+  const uint8_t ddpSizeBits = dataType & 0b00000111;
   const bool ddpIs16BitRgb  = (ddpTypeBits == 0b001 && ddpSizeBits == 0b100); // DDP RGB 16-bit (0x0C, 6 bytes/LED big-endian)
   const bool ddpIs16BitRgbw = (ddpTypeBits == 0b011 && ddpSizeBits == 0b100); // DDP RGBW 16-bit (0x1C, 8 bytes/LED big-endian)
   const bool ddpIs16Bit = ddpIs16BitRgb || ddpIs16BitRgbw;
@@ -75,8 +136,6 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   const unsigned ddpBytesPerLed = ddpIs16Bit ? (ddpChannelsPerLed * 2U) : ddpChannelsPerLed;
 
   uint32_t channelOffset = ntohl(p->channelOffset);
-  uint32_t start = channelOffset / ddpBytesPerLed;
-  start += DMXAddress / ddpChannelsPerLed;
   uint16_t dataLen = htons(p->dataLen);
   uint8_t* data = p->data;
   unsigned c = 0;
@@ -88,12 +147,9 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
     return;
   }
 
-#ifdef ARDUINO_ARCH_ESP32
-  RealtimeBufferGuard rtGuard(5);
-  if (!rtGuard.locked) return;
-#endif
-
   if (realtimeMode != REALTIME_MODE_DDP) {
+    clearDdpPending();
+    ddpBits = 0;
     // A new stream must not inherit the old sender's sequence or push state.
     ddpSeenPush = false;
     e131LastSequenceNumber[0] = 0;
@@ -107,9 +163,23 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
   ddpLastRxMs = ddpNowMs;
   ddpPacketsRx++;
   realtimeLock(realtimeTimeoutMs, REALTIME_MODE_DDP);
-  realtimeHasWhite = (ddpChannelsPerLed == 4);
-
-  if (!realtimeOverride) {
+  const byte format = dataType & 0x3F;
+  if (realtimeOverride || (dataLen && (channelOffset == 0 || ddpPending.format != format))) ddpPending.discard();
+  if (!realtimeOverride && ddpSeenPush && !push) {
+    ddpPending.append(channelOffset, data + c, dataLen, format);
+    return;
+  }
+  if (push) {
+    ++ddpPushCount;
+    ddpLastPushMs = ddpNowMs;
+  }
+  if (ddpPending.failed) {
+    ddpPending.discard();
+    return;
+  }
+  auto apply = [&](uint32_t channelOffset, const uint8_t *data, uint16_t dataLen) {
+    uint32_t start = channelOffset / ddpBytesPerLed + DMXAddress / ddpChannelsPerLed;
+    unsigned c = 0;
     if (ddpIs16Bit) {
       unsigned remaining = dataLen;
       unsigned lead = channelOffset % ddpBytesPerLed;
@@ -159,6 +229,26 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen) {
         }
       }
     }
+  };
+
+  if (!realtimeOverride) {
+    if (dataLen || ddpPending.used) {
+      realtimeHasWhite = ddpChannelsPerLed == 4;
+      ddpBits = ddpIs16Bit ? 16 : 8;
+      ddpRgbw = realtimeHasWhite;
+    }
+    for (size_t pos = 0; pos < ddpPending.used;) {
+      uint32_t offset;
+      uint16_t len;
+      memcpy(&offset, ddpPending.bytes + pos, sizeof(offset));
+      pos += sizeof(offset);
+      memcpy(&len, ddpPending.bytes + pos, sizeof(len));
+      pos += sizeof(len);
+      apply(offset, ddpPending.bytes + pos, len);
+      pos += len;
+    }
+    ddpPending.discard();
+    if (dataLen) apply(channelOffset, data + c, dataLen);
   }
 
   ddpSeenPush |= push;
