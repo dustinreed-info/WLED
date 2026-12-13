@@ -209,6 +209,7 @@ void handleSettingsSet(AsyncWebServerRequest *request, byte subPage)
     strip.autoSegments = request->hasArg(F("MS"));
     strip.correctWB = request->hasArg(F("CCT"));
     strip.cctFromRgb = request->hasArg(F("CR"));
+    Bus::adaptiveWhite = request->hasArg(F("WR"));
     cctICused = request->hasArg(F("IC"));
     uint8_t cctBlending = request->arg(F("CB")).toInt();
     Bus::setCCTBlend(cctBlending);

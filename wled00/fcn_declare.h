@@ -114,6 +114,7 @@ void handleDMXData(uint16_t uni, uint16_t dmxChannels, uint8_t* e131_data, uint8
 void clearDdpPending();
 void serializeDdpStats(JsonObject root, bool compact = false, bool bins = false);
 void recordDdpPresentation();
+bool deferDdpRepeat(uint32_t now);
 #ifdef ARDUINO_ARCH_ESP32
 void prepareDdpStatus();
 #endif

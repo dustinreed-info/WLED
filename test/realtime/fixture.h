@@ -34,6 +34,7 @@ inline uint8_t B(uint32_t c) { return c; }
 inline uint8_t W(uint32_t c) { return c >> 24; }
 /* CONSTANTS */
 void recordDdpPresentation();
+bool deferDdpRepeat(uint32_t now);
 uint32_t fakeTime=100;
 uint32_t millis() { return fakeTime; }
 void yield() {}

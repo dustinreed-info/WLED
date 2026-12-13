@@ -40,6 +40,56 @@ static e131_packet_t packet(uint32_t offset, bool white, const std::vector<byte>
 int main() {
   std::cout<<std::unitbuf;
   std::vector<std::pair<std::string,std::function<void()>>> cases;
+  cases.push_back({"16-bit DDP leaves the bus free for a late PUSH, then resumes dithering", [] {
+    strip.frameTime=2;
+    BusManager::ditherRefreshNeeded=true;
+    auto p=packet(0,true,{0,0,0,0,0,0,0,0});
+    p.dataType=0x1c;
+    for (unsigned n=0; n<33; ++n) {
+      fakeTime+=8; handleDDPPacket(&p,18); checkRealtimeMaintenance();
+    }
+    const auto shows=strip.shows;
+    CHECK(ddpDelivery.fastStream && ddpBits==16);
+    fakeTime+=8; checkRealtimeMaintenance(); checkRealtimeMaintenance();
+    CHECK(strip.shows==shows && ddpDelivery.heldRepeats==1);
+    fakeTime+=1; handleDDPPacket(&p,18); checkRealtimeMaintenance();
+    CHECK(strip.shows==shows+1 && ddpDelivery.pushAfterHold==1 && !ddpDelivery.pending);
+    const auto deadline=realtimeTimeout;
+    fakeTime+=8; checkRealtimeMaintenance();
+    CHECK(strip.shows==shows+1);
+    fakeTime+=3; checkRealtimeMaintenance(); CHECK(strip.shows==shows+1);
+    fakeTime+=1; checkRealtimeMaintenance();
+    CHECK(strip.shows==shows+2 && !ddpDelivery.holding && realtimeTimeout==deadline);
+    fakeTime+=8; checkRealtimeMaintenance();
+    CHECK(strip.shows==shows+3 && ddpDelivery.heldRepeats==2);
+  }});
+  cases.push_back({"DDP cadence excludes slow, sparse, idle and partial windows across rollover", [] {
+    ddpBits=16;
+    uint32_t start=UINT32_MAX-258;
+    for (unsigned i=0;i<=32;++i) {
+      ddpDelivery.queue(start+8*i);
+      ddpDelivery.present(start+8*i);
+    }
+    CHECK(deferDdpRepeat(start+264) && !deferDdpRepeat(start+268));
+    ddpBits=8;
+    CHECK(!deferDdpRepeat(start+265));
+    ddpBits=16;
+    ddpDelivery.queue(300); ddpDelivery.present(300);
+    CHECK(!deferDdpRepeat(308));
+    for (unsigned i=1;i<=32;++i) {
+      ddpDelivery.queue(300+i*16); ddpDelivery.present(300+i*16);
+    }
+    CHECK(!deferDdpRepeat(820));
+    ddpDelivery.clear();
+    CHECK(!ddpDelivery.fastStream && !ddpDelivery.intervals);
+  }});
+  cases.push_back({"rapid replacements count only superseded ready updates within two milliseconds", [] {
+    for (uint32_t t : {UINT32_MAX-1, 0U, 3U, 4U}) ddpDelivery.queue(t);
+    CHECK(ddpDelivery.coalesced==3 && ddpDelivery.rapidReplacements==2);
+    ddpDelivery.present(5);
+    ddpDelivery.queue(6);
+    CHECK(ddpDelivery.rapidReplacements==2 && ddpDelivery.shown==1);
+  }});
   cases.push_back({"DDP steady 125 Hz has independent callback and presentation intervals", [] {
     strip.frameTime=8;
     auto p=packet(0,false,{10,20,30});

@@ -28,6 +28,7 @@ static size_t testStrlcpy(char* dest, const char* src, size_t size) {
 static void trimString(char*) {}
 
 struct Bus {
+  inline static bool adaptiveWhite=false;
   inline static uint8_t _gAWM=AW_GLOBAL_DISABLED;
   inline static int8_t _cctBlend=0;
   /* BUS_STATE */

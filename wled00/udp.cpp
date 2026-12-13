@@ -644,7 +644,8 @@ void handleNotifications()
   if (!e131NewData && realtimeMode && !realtimeOverride && !useMainSegmentOnly
       && realtimeFadeDir != RealtimeFadeDir::Out
       && BusManager::needsRealtimeDitherRefresh(strip.hasRealtimeRgb16()) && BusManager::canAllShow()
-      && (millis() - strip.getLastShow() >= 8U))
+      && (millis() - strip.getLastShow() >= 8U)
+      && (realtimeMode != REALTIME_MODE_DDP || !deferDdpRepeat(millis())))
   {
     strip.show();
   }

@@ -125,19 +125,45 @@ static DdpTiming ddpEntry, ddpLocked, ddpPresent;
 // Count display-ready updates separately from datagrams and dither refreshes.
 // Partial updates can accumulate into one presentation, so coalescing is not loss.
 struct DdpDelivery {
+  // The first repeat may wait up to four milliseconds past the usual
+  // 8 ms tick. Keep it inside the four-phase dither period (12.5 ms).
+  static constexpr uint32_t firstRepeatMs = 12;
   uint32_t ready = 0, coalesced = 0, cleared = 0, shown = 0;
   uint32_t arrivedAt = 0, lastAge = 0, maxAge = 0;
   uint32_t ageBins[DDP_BOUND_COUNT + 1] = {};
-  bool pending = false;
+  uint32_t rapidReplacements = 0, heldRepeats = 0, pushAfterHold = 0;
+  uint32_t windowStart = 0;
+  uint8_t intervals = 0;
+  bool pending = false, fastStream = false, holding = false;
 
   void queue(uint32_t arrival) {
     ++ready;
-    if (pending) ++coalesced;
+    if (pending) {
+      ++coalesced;
+      if (arrival - arrivedAt <= 2) ++rapidReplacements;
+    }
+    if (holding && arrival - arrivedAt <= firstRepeatMs) ++pushAfterHold;
+    holding = false;
+
+    // Measure complete frames, not datagrams. Bursts need to refill the
+    // window after idle. A slow source keeps the normal dither cadence.
+    if (!intervals || arrival - arrivedAt > 250) {
+      windowStart = arrival;
+      intervals = 1;
+      fastStream = false;
+    } else if (++intervals == 33) {
+      const uint32_t elapsed = arrival - windowStart;
+      fastStream = elapsed >= 32 * 5 && elapsed <= 32 * 10;
+      windowStart = arrival;
+      intervals = 1;
+    }
     pending = true;
     arrivedAt = arrival;
   }
 
   void clear() {
+    intervals = 0;
+    holding = fastStream = false;
     if (pending) ++cleared;
     pending = false;
   }
@@ -173,6 +199,20 @@ static void recordDdpEntry(uint32_t now) {
 #ifdef ARDUINO_ARCH_ESP32
   ddpEntryBusy.clear(std::memory_order_release);
 #endif
+}
+
+// Only defer a cached dither repeat. An incoming PUSH always takes the
+// normal path. The upper bound is measured from arrival so a frame that
+// already waited for a busy strip gets no additional scheduling delay.
+bool deferDdpRepeat(uint32_t now) {
+  if (!ddpDelivery.fastStream || ddpDelivery.pending || ddpBits != 16
+      || now - ddpDelivery.arrivedAt >= DdpDelivery::firstRepeatMs) {
+    ddpDelivery.holding = false;
+    return false;
+  }
+  if (!ddpDelivery.holding) ++ddpDelivery.heldRepeats;
+  ddpDelivery.holding = true;
+  return true;
 }
 
 // Called under the frame guard immediately before handing pixels to the buses.
@@ -359,6 +399,9 @@ void serializeDdpStats(JsonObject root, bool compact, bool bins) {
     JsonObject delivery = info.createNestedObject(F("delivery"));
     delivery[F("ready")] = d.ready;
     delivery[F("coalesced")] = d.coalesced;
+    delivery[F("rapidReplacements")] = d.rapidReplacements;
+    delivery[F("heldRepeats")] = d.heldRepeats;
+    delivery[F("pushAfterHold")] = d.pushAfterHold;
     delivery[F("cleared")] = d.cleared;
     delivery[F("shown")] = d.shown;
     delivery[F("pending")] = d.pending;

@@ -1317,6 +1317,8 @@ Swap: <select id="xw${s}" name="XW${s}">
 			</select>
 			<br>
 			Calculate CCT from RGB: <input type="checkbox" name="CR"><br>
+			<label><input type="checkbox" name="WR"> Adapt WS2805 white to realtime RGBW colors (experimental)</label><br>
+			<small>Uses your manual CCT and 0% blending. Neutral colors keep the selected white balance.</small><br>
 			CCT IC used (Athom 15W): <input type="checkbox" name="IC"><br>
 			CCT blending (±100%): <input type="number" class="s" min="-100" max="100" name="CB" onchange="UI()" required> %<br>
 			<small>Positive: additive blend, Negative: exclusive blend<br></small>

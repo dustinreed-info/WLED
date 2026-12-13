@@ -490,6 +490,19 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
     uint16_t wwQ8 = 0, cwQ8 = 0;
     if (hasWhite() && (rQ8 | gQ8 | bQ8 | wQ8) != 0) {
       autoWhiteCalcQ8(rQ8, gQ8, bQ8, wQ8, wwQ8, cwQ8, Bus::_cct, cRaw);
+      if (_type == TYPE_WS2805 && Bus::adaptiveWhite && realtimeMode && !realtimeOverride && realtimeHasWhite
+          && Bus::_cct >= 0 && Bus::_cct <= 255 && !Bus::_cctBlend && wwQ8 && cwQ8) {
+        // Shift a fraction of the smaller white channel. Preserve the calibrated
+        // neutral split, total white and both endpoints. Ignore two codes of noise.
+        constexpr uint32_t noise = 2U << 8;
+        const uint32_t difference = rQ8 > bQ8 ? rQ8 - bQ8 : bQ8 - rQ8;
+        if (difference > noise) {
+          const uint32_t level = std::max(std::max(rQ8, bQ8), gQ8) + uint32_t(wQ8);
+          const uint16_t shift = ((difference - noise) * std::min(wwQ8, cwQ8)) / (4U * level);
+          if (rQ8 > bQ8) { wwQ8 += shift; cwQ8 -= shift; }
+          else           { cwQ8 += shift; wwQ8 -= shift; }
+        }
+      }
     }
 
     uint8_t threshR = 127U, threshG = 127U, threshB = 127U, threshW = 127U;
@@ -506,7 +519,10 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
       // odd white duties and leaves each channel's pulse spacing intact.
       threshW = DITHER_THRESH_8[idx ^ (_type == TYPE_SK6812_RGBW ? 7U : 3U)];
     } else if (_ditherBits == 2) {
-      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix & 3U)) & 3U;
+      // Balance odd/even addresses over two four-pixel blocks as well.
+      const bool whiteStrip = _type == TYPE_WS2805 || _type == TYPE_SK6812_RGBW;
+      const uint8_t swapPair = whiteStrip ? ((pix >> 2U) & 1U) : 0;
+      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix) ^ swapPair) & 3U;
       threshR = DITHER_THRESH_4[idx];
       threshG = DITHER_THRESH_4[idx ^ 1U];
       threshB = DITHER_THRESH_4[idx ^ 2U];
@@ -526,8 +542,8 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
     c = RGBW32(r, g, b, w);
     if (hasCCT()) {
       // Complementary ranks keep the combined swing within one code
-      // in eight-phase mode, including additive CCT blending.
-      const uint8_t threshWW = (_type == TYPE_WS2805 && _ditherBits == 3 && wwQ8 && cwQ8) ? 256U - threshB : threshW;
+      // in both temporal modes, including additive CCT blending.
+      const uint8_t threshWW = (_type == TYPE_WS2805 && _ditherBits && wwQ8 && cwQ8) ? 256U - threshB : threshW;
       cct.ww = quantize(wwQ8, threshWW);
       cct.cw = quantize(cwQ8, threshB);
     }
@@ -2144,6 +2160,7 @@ uint8_t PixelBusAllocator::_bitBangBusType = 0;
 
 // Bus static member definition
 int16_t Bus::_cct = -1;     // -1 means use approximateKelvinFromRGB(), 0-255 is standard, >1900 use colorBalanceFromKelvin()
+bool    Bus::adaptiveWhite = false;
 int8_t  Bus::_cctBlend = 0; // -128 to +127 mapped from UI input of -100 to + 100 (percent)
 uint8_t Bus::_gAWM = 255;
 

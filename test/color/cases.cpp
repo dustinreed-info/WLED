@@ -6,6 +6,7 @@ static void resetColorState(BusDigital &bus) {
   Bus::_gAWM = AW_GLOBAL_DISABLED;
   Bus::_cct = -1;
   Bus::_cctBlend = 0;
+  Bus::adaptiveWhite = false;
   BusManager::_useABL = false;
   applyGamma = false;
   gammaCorrectVal = 2.2f;
@@ -377,13 +378,52 @@ int main() {
     CHECK(!output.sumWhiteChannels(0, 1, 4, rgbw));
   }});
 
+  cases.push_back({"WS2805 adaptive white honors neutral, calibration, noise floor and overrides", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._type = TYPE_WS2805;
+    bus._hasCCT = true;
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    Bus::_cct = 102;
+    realtimeMode = REALTIME_MODE_DDP;
+    realtimeHasWhite = true;
+    auto encoded = [&](unsigned r, unsigned b) {
+      bus.setPixelColorQ8(0, r << 8, 0, b << 8, 100U << 8);
+      CctPixel out{};
+      out.wwcw = bus._fakeBus.wwcw[0];
+      return out;
+    };
+    const auto fixed = encoded(255, 0);
+    CHECK(fixed.ww == 60 && fixed.cw == 40);
+    Bus::adaptiveWhite = true;
+    CHECK(encoded(255, 255).wwcw == fixed.wwcw && encoded(2, 0).wwcw == fixed.wwcw);
+    const auto red = encoded(255, 0), blue = encoded(0, 255);
+    CHECK(red.ww > fixed.ww && blue.ww < fixed.ww);
+    CHECK(red.ww + red.cw == 100 && blue.ww + blue.cw == 100);
+    realtimeHasWhite = false;
+    CHECK(encoded(255, 0).wwcw == fixed.wwcw);
+    realtimeHasWhite = true;
+    realtimeOverride = REALTIME_OVERRIDE_ONCE;
+    CHECK(encoded(255, 0).wwcw == fixed.wwcw);
+    realtimeOverride = REALTIME_OVERRIDE_NONE;
+    for (int blend : {-80, 80}) {
+      Bus::_cctBlend = blend;
+      CHECK(encoded(255, 0).wwcw == encoded(0, 255).wwcw);
+    }
+    Bus::_cctBlend = 0;
+    for (int cct : {0, 255}) {
+      Bus::_cct = cct;
+      CHECK(encoded(255, 0).wwcw == encoded(0, 255).wwcw);
+    }
+  }});
+
   cases.push_back({"WS2805 complementary ranks keep separate warm and cool means and bound the combined swing", [] {
     BusDigital bus; resetColorState(bus);
     bus._type = TYPE_WS2805;
     bus._hasCCT = true;
     bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
-    bus._ditherBits = 3;
-    for (int blend : {-85, 0, 85}) {
+    for (unsigned bits : {2U, 3U}) for (int blend : {-85, 0, 85}) {
+      bus._ditherBits = bits;
+      const unsigned step = 256U >> bits;
       Bus::_cctBlend = blend;
       for (int cct = 0; cct < 256; ++cct) {
         Bus::_cct = cct;
@@ -391,7 +431,7 @@ int main() {
           uint16_t ww, cw;
           Bus::calculateCCTQ8(w, 0, cct, ww, cw);
           unsigned warm = 0, cool = 0, lo = 510, hi = 0;
-          for (unsigned phase = 0; phase < 8; ++phase) {
+          for (unsigned phase = 0; phase < (1U << bits); ++phase) {
             bus._ditherPhase = phase;
             bus.setPixelColorQ8(9, 0, 0, 0, w);
             CctPixel out{};
@@ -403,7 +443,7 @@ int main() {
             hi = std::max(hi, combined);
           }
           CHECK(hi - lo <= 1);
-          CHECK(warm == (ww + 15U) / 32U && cool == (cw + 15U) / 32U);
+          CHECK(warm == (ww + step / 2U - 1U) / step && cool == (cw + step / 2U - 1U) / step);
         }
       }
     }
@@ -414,7 +454,8 @@ int main() {
     bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
     bus._ditherBits = 3;
     Bus::_cct = 105;
-    for (const auto type : {TYPE_WS2805, TYPE_SK6812_RGBW}) {
+    for (unsigned bits : {2U, 3U}) for (const auto type : {TYPE_WS2805, TYPE_SK6812_RGBW}) {
+      bus._ditherBits = bits;
       bus._type = type;
       bus._hasCCT = type == TYPE_WS2805;
       for (unsigned q = 0; q <= 255; ++q) {

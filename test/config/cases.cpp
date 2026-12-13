@@ -1,6 +1,7 @@
 #define CHECK(c) do { if (!(c)) throw std::runtime_error(#c); } while (0)
 
 static void resetState() {
+  Bus::adaptiveWhite=false;
   Bus::_gAWM=AW_GLOBAL_DISABLED; Bus::_cctBlend=0; BusManager::maxCurrent=0;
   strip=WS2812FX{}; cctICused=false;
   gammaCorrectVal=DEFAULT_GAMMA;
@@ -15,6 +16,14 @@ static void pair(const char* mac) {
 
 int main() {
   std::vector<std::pair<const char*,std::function<void()>>> cases = {
+    {"adaptive realtime white is opt-in and survives partial updates", [] {
+      CHECK(!Bus::adaptiveWhite);
+      applyConfig(R"({"hw":{"led":{"awrt":true}}})");
+      applyConfig(R"({"hw":{"led":{"fps":120}}})");
+      CHECK(Bus::adaptiveWhite);
+      applyConfig(R"({"hw":{"led":{"awrt":false}}})");
+      CHECK(!Bus::adaptiveWhite);
+    }},
     {"unrelated config writes retain white mode and frame rate", [] {
       for (uint8_t mode : {0,1,2,3,4,255}) for (unsigned fps : {0,1,42,120,250}) {
         Bus::setGlobalAWMode(mode); strip.setTargetFps(fps);

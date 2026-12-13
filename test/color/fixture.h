@@ -96,6 +96,7 @@ struct FakePixelBus {
 struct Bus {
   static inline uint8_t _gAWM = AW_GLOBAL_DISABLED;
   static inline int16_t _cct = -1;
+  static inline bool adaptiveWhite = false;
   static inline int8_t _cctBlend = 0;
 
   uint8_t _type = TYPE_SK6812_RGBW;
