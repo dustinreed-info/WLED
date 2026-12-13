@@ -149,8 +149,23 @@ size_t printSetFormIndex(Print& settingsScript, const char* key, int index) {
   return printSetFormInput(settingsScript, key, PSTR("selectedIndex"), index);
 }
 
+// prints the contents of a double-quoted JS/JSON string literal: escapes quote, backslash, '<' (no "</script>") and control characters
+size_t printEscapedString(Print& out, const char* str) {
+  if (!str) return 0;
+  size_t n = 0;
+  for (const char *p = str; *p; p++) {
+    char c = *p;
+    if (c == '"' || c == '\\') { n += out.write('\\'); n += out.write(c); }
+    else if ((unsigned char)c < 0x20 || c == '<') n += out.printf_P(PSTR("\\u%04x"), (unsigned char)c);
+    else n += out.write(c);
+  }
+  return n;
+}
+
 size_t printSetFormValue(Print& settingsScript, const char* key, const char* val) {
-  return settingsScript.printf_P(PSTR("d.Sf.%s.value=\"%s\";"),key,val);
+  size_t n = settingsScript.printf_P(PSTR("d.Sf.%s.value=\""), key);
+  n += printEscapedString(settingsScript, val);
+  return n + settingsScript.print(F("\";"));
 }
 
 size_t printSetClassElementHTML(Print& settingsScript, const char* key, const int index, const char* val) {
@@ -1496,7 +1511,6 @@ uint32_t get_calib_entropy(void) {
 }
 #endif // ESP32, S2, C3, S3
 #endif // IDF V5
-// AI: end
 
 String generateDeviceFingerprint() {
   uint32_t fp[2] = {0, 0}; // create 64 bit fingerprint
