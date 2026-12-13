@@ -1412,10 +1412,40 @@ static bool serveCachedDdp(AsyncWebServerRequest* request) {
 }
 #endif
 
+static void serializeStripFrame(JsonObject root) {
+#ifdef ARDUINO_ARCH_ESP32
+  root[F("supported")] = true;
+  StripFrame sample;
+  if (!BusManager::requestStripFrame(sample)) return;
+  root[F("sampleMs")] = sample.at;
+  root[F("ageMs")] = uint32_t(millis() - sample.at);
+  root[F("shows")] = sample.shows;
+  root[F("more")] = sample.more;
+  JsonArray buses = root.createNestedArray(F("buses"));
+  for (uint8_t i = 0; i < sample.count; i++) {
+    const StripOutput& out = sample.outputs[i];
+    JsonObject row = buses.createNestedObject();
+    row[F("index")] = out.index;
+    row[F("type")] = out.type;
+    row[F("start")] = out.start;
+    row[F("length")] = out.length;
+    row[F("wireUs")] = out.wireUs;
+    row[F("phases")] = out.phases;
+    row[F("scale")] = out.limit;
+    if (!out.channels) continue;
+    JsonArray sums = row.createNestedArray(F("sums"));
+    for (uint8_t j = 0; j < out.channels; j++) sums.add(out.sums[j]);
+  }
+  serializeDdpStats(root, true, true);
+#else
+  root[F("supported")] = false;
+#endif
+}
+
 void serveJson(AsyncWebServerRequest* request)
 {
   enum class json_target {
-    all, state, info, ddp, state_info, nodes, effects, palettes, networks, config, pins
+    all, state, info, ddp, strips, state_info, nodes, effects, palettes, networks, config, pins
   };
   json_target subJson = json_target::all;
 
@@ -1426,6 +1456,7 @@ void serveJson(AsyncWebServerRequest* request)
 #endif
     subJson = json_target::ddp;
   }
+  else if (url == F("/json/strips")) subJson = json_target::strips;
   else if (url.indexOf("state")    > 0) subJson = json_target::state;
   else if (url.indexOf("info")     > 0) subJson = json_target::info;
   else if (url.indexOf("si")       > 0) subJson = json_target::state_info;
@@ -1467,6 +1498,9 @@ void serveJson(AsyncWebServerRequest* request)
       serializeState(lDoc); break;
     case json_target::info:
       serializeInfo(lDoc); break;
+    case json_target::strips:
+      serializeStripFrame(lDoc);
+      break;
     case json_target::ddp:
       serializeDdpStats(lDoc, true, request->hasParam(F("bins")));
       break;

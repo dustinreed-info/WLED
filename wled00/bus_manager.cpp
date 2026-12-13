@@ -101,7 +101,8 @@ void Bus::calculateCCTQ8(uint16_t wQ8, uint32_t rgbForKelvin, int16_t cctValue, 
   const uint32_t wwWeight = (uint32_t)(ww_val < 0 ? 0 : ww_val > 255 ? 255 : ww_val);
   const uint32_t cwWeight = (uint32_t)(cw_val < 0 ? 0 : cw_val > 255 ? 255 : cw_val);
 
-  // Adding 127 rounds a tie down so ww + cw never exceeds w.
+  // Round each channel to nearest. Complementary weights sum to 255 and
+  // preserve the Q8 white total. Additive blending can drive both channels higher.
   wwQ8 = (uint16_t)(((uint32_t)wQ8 * wwWeight + 127U) / 255U);
   cwQ8 = (uint16_t)(((uint32_t)wQ8 * cwWeight + 127U) / 255U);
 }
@@ -361,6 +362,8 @@ void BusDigital::estimateCurrent() {
 }
 
 void BusDigital::applyBriLimit(uint8_t newBri) {
+  // Each estimate consumes exactly one frame, including buses exempt from limiting.
+  _colorSum = 0;
   // a newBri of 0 means calculate per-bus brightness limit
   _totalBusBri = 255; // reset, intermediate value is set below, final value is calculated in bus::show()
   if (newBri == 0) {
@@ -385,8 +388,6 @@ void BusDigital::applyBriLimit(uint8_t newBri) {
     // in order to enforce the brightness limit, this does not use video scaling and can scale to black if ABL limit is set too low
     _busPtr->scaleEncodeBuffer(newBri);
   }
-
-  _colorSum = 0; // reset for next frame
 }
 
 bool BusDigital::needsRealtimeDitherRefresh(bool hasSubLsbInput) const {
@@ -493,14 +494,17 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
 
     uint8_t threshR = 127U, threshG = 127U, threshB = 127U, threshW = 127U;
     if (_ditherBits == 3) {
-      // Bit-XOR spatial scrambling eliminates traveling-wave shimmer (adjacent LEDs flip in-place anti-phase),
-      // while inter-channel phase offsets (G anti-phase to R, B/W in quadrature) keep exact zero-bias per-channel
-      // temporal averages while cutting dark-gray peak-to-peak luminance ripple by >2x.
-      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix & 7U)) & 7U;
+      // Swap each adjacent pair in every second block. Uniform fields then
+      // have equal odd/even channel totals over 16 addresses on every show.
+      const bool whiteStrip = _type == TYPE_WS2805 || _type == TYPE_SK6812_RGBW;
+      const uint8_t swapPair = whiteStrip ? ((pix >> 3U) & 1U) : 0;
+      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix) ^ swapPair) & 7U;
       threshR = DITHER_THRESH_8[idx];
       threshG = DITHER_THRESH_8[idx ^ 1U];
       threshB = DITHER_THRESH_8[idx ^ 2U];
-      threshW = DITHER_THRESH_8[idx ^ 3U];
+      // Move the RGBW white sequence by half a cycle. This changes only
+      // odd white duties and leaves each channel's pulse spacing intact.
+      threshW = DITHER_THRESH_8[idx ^ (_type == TYPE_SK6812_RGBW ? 7U : 3U)];
     } else if (_ditherBits == 2) {
       const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix & 3U)) & 3U;
       threshR = DITHER_THRESH_4[idx];
@@ -521,7 +525,10 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
     const uint8_t w = quantize(wQ8, threshW);
     c = RGBW32(r, g, b, w);
     if (hasCCT()) {
-      cct.ww = quantize(wwQ8, threshW);
+      // Complementary ranks keep the combined swing within one code
+      // in eight-phase mode, including additive CCT blending.
+      const uint8_t threshWW = (_type == TYPE_WS2805 && _ditherBits == 3 && wwQ8 && cwQ8) ? 256U - threshB : threshW;
+      cct.ww = quantize(wwQ8, threshWW);
       cct.cw = quantize(cwQ8, threshB);
     }
 
@@ -610,11 +617,15 @@ void BusDigital::setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint1
     return (uint16_t)(g0 + (((uint32_t)(g1 - g0) * (q8 & 0xFFU) + 128U) >> 8));
   };
 
-  const uint32_t cRaw = RGBW32(
-    (uint8_t)std::min<uint32_t>((rQ8 + 128U) >> 8, 255U),
-    (uint8_t)std::min<uint32_t>((gQ8 + 128U) >> 8, 255U),
-    (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U),
-    (uint8_t)std::min<uint32_t>((wQ8 + 128U) >> 8, 255U));
+  // Only automatic CCT needs the original color before gamma and dimming.
+  uint32_t cRaw = 0;
+  if (_hasCCT && Bus::_cct < 0) {
+    cRaw = RGBW32(
+      (uint8_t)std::min<uint32_t>((rQ8 + 128U) >> 8, 255U),
+      (uint8_t)std::min<uint32_t>((gQ8 + 128U) >> 8, 255U),
+      (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U),
+      (uint8_t)std::min<uint32_t>((wQ8 + 128U) >> 8, 255U));
+  }
 
   if (applyGamma) {
     rQ8 = applyGammaQ8(rQ8);
@@ -1831,7 +1842,46 @@ void BusManager::setExpectedRmtChannelCount(uint8_t count) {
 }
 
 //do not call this method from system context (network callback)
+#ifdef ARDUINO_ARCH_ESP32
+static StripMonitor stripMonitor;
+
+bool BusManager::requestStripFrame(StripFrame& frame) {
+  return stripMonitor.request(frame);
+}
+
+void BusDigital::sampleOutput(StripOutput& out) const {
+  out.type = _type;
+  out.start = _start;
+  out.length = _len;
+  out.wireUs = _frameTimeUs;
+  out.phases = 1U << _ditherBits;
+  out.limit = BusManager::_useABL ? _totalBusBri : 255;
+  const uint8_t channels = _type == TYPE_WS2805 ? 5 : 4;
+  // A per-range remap changes the meaning of wire positions within the strip.
+  if (!_hasColorOrderMap && _busPtr && _busPtr->sumWhiteChannels(_skip, _len, channels, out.sums))
+    out.channels = channels;
+}
+
+static void captureStripFrame(StripFrame& frame) {
+  for (size_t i = 0; i < BusManager::busses.size(); ++i) {
+    const Bus& bus = *BusManager::busses[i];
+    if (!bus.isOk() || (bus.getType() != TYPE_WS2805 && bus.getType() != TYPE_SK6812_RGBW)) continue;
+    if (frame.count == StripFrame::CAPACITY) {
+      frame.more = true;
+      break;
+    }
+    StripOutput& out = frame.outputs[frame.count++];
+    out = {};
+    out.index = i;
+    static_cast<const BusDigital&>(bus).sampleOutput(out);
+  }
+}
+#endif
+
 void BusManager::removeAll() {
+#ifdef ARDUINO_ARCH_ESP32
+  stripMonitor.invalidate();
+#endif
   DEBUGBUS_PRINTLN(F("Removing all."));
   //prevents crashes due to deleting busses while in use.
   while (!canAllShow()) yield();
@@ -1933,6 +1983,9 @@ void BusManager::updateGammaUse(bool forceTableUpdate) {
 
 void BusManager::show() {
   applyABL(); // apply brightness limit, updates _gMilliAmpsUsed
+#ifdef ARDUINO_ARCH_ESP32
+  stripMonitor.onShow(millis(), captureStripFrame);
+#endif
   for (auto &bus : busses) {
     if (bus->getDriverType() == BUSDRV_BITBANG) bus->show(); // run bit bang buses first, they do block interrupts and cant run in parallel with other types
   }
@@ -2094,9 +2147,8 @@ int16_t Bus::_cct = -1;     // -1 means use approximateKelvinFromRGB(), 0-255 is
 int8_t  Bus::_cctBlend = 0; // -128 to +127 mapped from UI input of -100 to + 100 (percent)
 uint8_t Bus::_gAWM = 255;
 
-uint16_t BusDigital::_milliAmpsTotal = 0;
 
 std::vector<std::unique_ptr<Bus>> BusManager::busses;
-uint16_t BusManager::_gMilliAmpsUsed = 0;
+uint32_t BusManager::_gMilliAmpsUsed = 0;
 uint16_t BusManager::_gMilliAmpsMax = ABL_MILLIAMPS_DEFAULT;
 bool BusManager::_useABL = false;

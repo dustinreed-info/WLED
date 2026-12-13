@@ -1876,12 +1876,138 @@ function toggleLiveview()
 	size();
 }
 
+// Strip monitor. A new session owns its timer and request so a response from a
+// closed panel cannot overwrite the next session.
+let stripSession;
+
+function watchStrips()
+{
+	if (stripSession) {
+		clearTimeout(stripSession.timer);
+		stripSession.request?.abort();
+		stripSession = null;
+	}
+	const body = gId('stripReading'), save = gId('stripSave');
+	body.textContent = 'Waiting for a refresh…';
+	save.disabled = true;
+	if (!isInfo || !gId('stripMonitor').open || d.hidden) return;
+	const session = stripSession = {samples: []};
+	async function poll() {
+		const request = session.request = new AbortController();
+		const timeout = setTimeout(() => request.abort(), 4500);
+		let delay = 1000;
+		try {
+			const r = await fetch(getURL('/json/strips'), {cache: 'no-store', signal: request.signal});
+			if (!r.ok) throw Error();
+			const data = await r.json();
+			if (session !== stripSession) return;
+			if (!data.supported) {
+				body.textContent = 'Strip monitoring requires ESP32 firmware.';
+				return;
+			}
+			if (!data.buses) {
+				body.textContent = 'Waiting for a refresh…';
+				delay = 500;
+			} else if (data.ageMs > 3000) {
+				body.textContent = 'No recent refresh. Waiting for LED output…';
+			} else if (!data.buses.length) {
+				body.textContent = 'No SK6812 or WS2805 outputs found.';
+				return;
+			} else {
+				const samples = session.samples;
+				const prev = samples[samples.length - 1];
+				if (!prev || prev.sampleMs !== data.sampleMs) {
+					renderStrips(body, data, prev);
+					samples.push(data);
+					if (samples.length > 60) samples.shift();
+					save.disabled = false;
+				}
+			}
+		} catch (e) {
+			if (session !== stripSession) return;
+			body.textContent = 'Strip data unavailable. Retrying…';
+			delay = 3000;
+		} finally {
+			clearTimeout(timeout);
+		}
+		if (session === stripSession) session.timer = setTimeout(poll, delay);
+	}
+	poll();
+}
+
+function renderStrips(body, data, prev)
+{
+	body.textContent = '';
+	function add(parent, tag, text, cls) {
+		const el = d.createElement(tag);
+		el.textContent = text;
+		if (cls) el.className = cls;
+		parent.appendChild(el);
+		return el;
+	}
+	const dt = data.sampleMs - prev?.sampleMs;
+	const rate = (n, ms) => (n * 1000 / ms).toFixed(1);
+	const valid = dt > 0 && dt < 5000 && data.shows >= prev.shows;
+	const ddp = data.ddp, last = prev?.ddp;
+	const active = data.live && ddp?.format && data.cacheAge <= 300;
+	const freq = valid ? rate(data.shows - prev.shows, dt) + ' refreshes/s' : 'Measuring refresh rate…';
+	add(body, 'strong', freq);
+	if (active) {
+		const elapsed = dt + data.ageMs - prev?.ageMs - data.cacheAge + prev?.cacheAge;
+		const delta = key => ddp.delivery?.[key] - last?.delivery?.[key];
+		const fresh = delta('shown'), replaced = delta('coalesced');
+		let line = ddp.format + (ddp.fallback ? ' · 8-bit fallback' : '');
+		if (valid && prev.live && prev.cacheAge <= 300 && last?.format === ddp.format &&
+				elapsed > 0 && fresh >= 0 && replaced >= 0)
+			line += ' · ' + rate(fresh, elapsed) + ' fresh/s · ' + replaced + ' replaced';
+		add(body, 'div', line);
+	} else add(body, 'div', data.live ? 'DDP timing unavailable' : 'No active DDP stream');
+	for (const b of data.buses) {
+		const dual = b.type === 32;
+		const row = add(body, 'section', '');
+		add(row, 'strong', (dual ? 'WS2805' : 'SK6812') + ' · LEDs ' + b.start + '–' + (b.start + b.length - 1));
+		const phase = b.phases === 1 ? 'Dither off' : b.phases + ' phases';
+		const scale = b.scale < 255 ? 'Limited to ' + (b.scale * 100 / 255).toFixed(1) + '%' : 'No limiting';
+		add(row, 'div', phase + ' · ~' + (b.wireUs / 1000).toFixed(2) + ' ms wire · ' + scale);
+		if (!b.sums) {
+			add(row, 'div', 'Channel averages unavailable for this mapping.');
+			continue;
+		}
+		const bars = add(row, 'div', '', 'stripBars');
+		const labels = dual ? ['R','G','B','WW','CW'] : ['R','G','B','W'];
+		b.sums.forEach((sum, i) => {
+			const v = sum / b.length;
+			const cell = add(bars, 'span', labels[i]);
+			add(cell, 'b', v.toFixed(1));
+			add(cell, 'i', '').style.width = (100 * v / 255) + '%';
+		});
+	}
+	if (data.more) add(body, 'small', 'Showing the first eight supported outputs.');
+}
+
+function saveStripSamples()
+{
+	if (!stripSession?.samples.length) return;
+	const a = d.createElement('a');
+	const url = URL.createObjectURL(new Blob([JSON.stringify(stripSession.samples)], {type:'application/json'}));
+	a.href = url;
+	a.download = 'wled-strips.json';
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+d.addEventListener('visibilitychange', watchStrips);
+
 function toggleInfo()
 {
 	if (isNodes) toggleNodes();
 	if (isLv && isM) toggleLiveview();
 	isInfo = !isInfo;
 	if (isInfo) requestJson();
+	else {
+		gId('stripMonitor').open = false;
+		watchStrips();
+	}
 	gId('info').style.transform = (isInfo) ? "translateY(0px)":"translateY(100%)";
 	gId('buttonI').className = (isInfo) ? "active":"";
 }

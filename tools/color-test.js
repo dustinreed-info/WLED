@@ -66,6 +66,8 @@ it('color accuracy, Q8.8 gamma/WB, SK6812 auto-white, dithering, and ABL roundin
   source += extract(busMgr, 'CctPixel Bus::calculateCCT(') + '\n';
   source += extract(busMgr, 'uint32_t Bus::autoWhiteCalc(') + '\n';
   source += extract(busMgr, 'void Bus::autoWhiteCalcQ8(') + '\n';
+  source += extract(busMgr, 'void BusDigital::estimateCurrent(') + '\n';
+  source += extract(busMgr, 'void BusDigital::applyBriLimit(') + '\n';
   source += extract(busMgr, 'bool BusDigital::needsRealtimeDitherRefresh(') + '\n';
   source += extract(busMgr, 'void BusDigital::show(') + '\n';
   source += extract(busMgr, 'void BusDigital::encodePixelQ8(') + '\n';
@@ -74,7 +76,23 @@ it('color accuracy, Q8.8 gamma/WB, SK6812 auto-white, dithering, and ABL roundin
 
   // Extract production ABL 8-bit scaling from WLEDpixelBus.h
   const scale8 = extract(pixelBusH, 'inline void scalePixel8Bit(');
-  source += 'struct TestColorEncoder {\n  uint8_t _pixelFormat = 4;\n  uint8_t _invertMask = 0;\n' + scale8 + '\n};\n';
+  source += `
+#include "strip_monitor.h"
+struct TestColorEncoder {
+  uint8_t _pixelFormat = 4, _invertMask = 0;
+  uint8_t _idxR = 1, _idxG = 0, _idxB = 2, _idxW = 3, _idxCW = 4;
+  ${scale8}
+  ${extract(pixelBusH, 'bool    hasInvertedChannels(')}
+  ${extract(pixelBusH, 'uint8_t getBytesPerPixel(')}
+  ${extract(pixelBusH, 'bool sumWhiteChannels(const uint8_t*')}
+};
+struct TestOutput {
+  TestColorEncoder _encoder;
+  uint8_t* _pixelData = nullptr;
+  uint16_t _numPixels = 0;
+  ${extract(pixelBusH, 'bool sumWhiteChannels(uint16_t skip')}
+};
+`;
 
   source += fs.readFileSync(path.join(__dirname, '../test/color/cases.cpp'), 'utf8');
 
@@ -84,7 +102,7 @@ it('color accuracy, Q8.8 gamma/WB, SK6812 auto-white, dithering, and ABL roundin
     const binary = path.join(temp, 'test');
     fs.writeFileSync(cpp, source);
     const sanitize = process.env.WLED_REALTIME_SANITIZE === '1' ? ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] : [];
-    const build = spawnSync(compiler, ['-std=c++17', '-O0', '-Wall', '-Wextra', ...sanitize, cpp, '-o', binary], { encoding: 'utf8' });
+    const build = spawnSync(compiler, ['-std=c++17', '-O0', '-Wall', '-Wextra', ...sanitize, '-I', path.join(root, 'wled00'), cpp, '-o', binary], { encoding: 'utf8' });
     assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
     const run = spawnSync(binary, [], { encoding: 'utf8' });
     t.diagnostic(run.stdout.trim().split('\n').at(-1));

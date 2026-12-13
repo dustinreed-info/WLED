@@ -15,6 +15,9 @@
 
 #include "const.h"
 #include "bus_config.h"
+#ifdef ARDUINO_ARCH_ESP32
+#include "strip_monitor.h"
+#endif
 #include "colors.h"
 #include "pin_manager.h"
 #include <vector>
@@ -144,7 +147,7 @@ class Bus {
     virtual unsigned skippedLeds() const                        { return 0; }
     virtual uint16_t getFrequency() const                       { return 0U; }
     virtual uint16_t getLEDCurrent() const                      { return 0; }
-    virtual uint16_t getUsedCurrent() const                     { return 0; }
+    virtual uint32_t getUsedCurrent() const                     { return 0; }
     virtual uint16_t getMaxCurrent() const                      { return 0; }
     virtual uint8_t  getDriverType() const                      { return BUSDRV_RMT; }  // default to RMT (overridden by BusDigital)
     virtual size_t   getBusSize() const                         { return sizeof(Bus); } // currently unused
@@ -261,13 +264,16 @@ class BusDigital : public Bus {
     unsigned skippedLeds() const override    { return _skip; }
     uint16_t getFrequency() const override   { return _frequencykHz; }
     uint16_t getLEDCurrent() const override  { return _milliAmpsPerLed; }
-    uint16_t getUsedCurrent() const override { return _milliAmpsTotal; }
+    uint32_t getUsedCurrent() const override { return _milliAmpsTotal; }
     uint16_t getMaxCurrent() const override  { return _milliAmpsMax; }
     uint8_t  getDriverType() const override  { return _driverType; }
     void     setCurrentLimit(uint16_t milliAmps) { _milliAmpsLimit = milliAmps; }
     void     setBrightness16(uint16_t b) override;
     void     estimateCurrent(); // estimate used current from summed colors
     void     applyBriLimit(uint8_t newBri);
+#ifdef ARDUINO_ARCH_ESP32
+    void     sampleOutput(StripOutput& out) const;
+#endif
     size_t   getBusSize() const override;
     bool isParHw(); // true if this bus uses a parallel hardware driver (I2S/LCD/SPI/PARLIO)
     void begin() override;
@@ -300,7 +306,7 @@ class BusDigital : public Bus {
     WLEDpixelBus::PixelBus* _busPtr = nullptr;
     BusChannelLayout _channels; // configured channel layout as passed in BusConfig (user-entered when custom)
 
-    static uint16_t _milliAmpsTotal; // is overwitten/recalculated on each show()
+    uint32_t _milliAmpsTotal = 0; // this bus's estimate for the current frame
 };
 
 
@@ -472,7 +478,7 @@ namespace BusManager {
 
   extern std::vector<std::unique_ptr<Bus>> busses;
   //extern std::vector<Bus*> busses;
-  extern uint16_t _gMilliAmpsUsed;
+  extern uint32_t _gMilliAmpsUsed;
   extern uint16_t _gMilliAmpsMax;
   extern bool     _useABL;
 
@@ -485,7 +491,7 @@ namespace BusManager {
     return j;
   }
 
-  inline uint16_t currentMilliamps()            { return _gMilliAmpsUsed + MA_FOR_ESP; }
+  inline uint32_t currentMilliamps()            { return _gMilliAmpsUsed + MA_FOR_ESP; }
   //inline uint16_t ablMilliampsMax()             { unsigned sum = 0; for (auto &bus : busses) sum += bus->getMaxCurrent(); return sum; }
   inline uint16_t ablMilliampsMax()             { return _gMilliAmpsMax; }  // used for compatibility reasons (and enabling virtual global ABL)
   inline void     setMilliampsMax(uint16_t max) { _gMilliAmpsMax = max;}
@@ -509,6 +515,9 @@ namespace BusManager {
   bool        needsRealtimeDitherRefresh(bool hasSubLsbInput = false);
   void        clearPixels(size_t n); // zero all bus encode buffers for first n physical pixels
   void        show();
+#ifdef ARDUINO_ARCH_ESP32
+  bool        requestStripFrame(StripFrame& frame);
+#endif
   bool        canAllShow();
   void        blank();  // Set all pixels to black
   inline void setStatusPixel(uint32_t c) { for (auto &bus : busses) bus->setStatusPixel(c);}

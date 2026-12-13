@@ -342,6 +342,12 @@
 	<div id="imgw">
 		<img class="wi" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB0AAAAFAQMAAACD2HW6AAAABlBMVEUAAAD///+l2Z/dAAAAAXRSTlMAQObYZgAAACFJREFUCNdj4AnkK2AQ6BRYwWCwSkaDQWGVgAbDgcBzBQBFXwacy700xAAAAABJRU5ErkJggg==" />
 	</div>
+	<details id="stripMonitor" ontoggle="watchStrips()">
+		<summary>Strip monitor</summary>
+		<div id="stripReading"></div>
+		<small>Mean channel levels after limiting, from 0 to 255. Refreshes include repeats. Fresh frames carry new DDP data.</small>
+		<button class="btn" id="stripSave" disabled onclick="saveStripSamples()">Save last 60 samples</button>
+	</details>
 	<div id="kv">Loading...</div><br>
 	<div>
 		<button class="btn ibtn" onclick="requestJson()">Refresh</button>

@@ -665,6 +665,67 @@ button {
 	margin: 0 auto;
 }
 
+#stripMonitor {
+	max-width: 490px;
+	margin: 8px auto 14px;
+	border: 1px solid var(--c-4);
+	border-radius: 12px;
+	font-size: 15px;
+	background: var(--c-2);
+}
+#stripMonitor summary {
+	padding: 12px;
+	cursor: pointer;
+	font-size: 17px;
+}
+#stripReading {
+	padding: 0 10px 8px;
+	line-height: 1.6;
+	font-variant-numeric: tabular-nums;
+}
+#stripReading section {
+	border-top: 1px solid var(--c-4);
+	margin-top: 8px;
+	padding-top: 8px;
+}
+#stripReading .stripBars {
+	display: flex;
+	gap: 6px;
+	margin-top: 8px;
+}
+.stripBars span {
+	flex: 1;
+	background: var(--c-1);
+	border-radius: 5px;
+	overflow: hidden;
+	color: var(--c-c);
+	font-size: 13px;
+	padding-top: 4px;
+}
+.stripBars b {
+	display: block;
+	color: var(--c-f);
+	font-size: 15px;
+}
+.stripBars i {
+	display: block;
+	height: 5px;
+	margin-top: 5px;
+	background: #fff;
+}
+.stripBars span:nth-child(1) i { background: #fc7373 }
+.stripBars span:nth-child(2) i { background: #7ad893 }
+.stripBars span:nth-child(3) i { background: #65adff }
+.stripBars span:nth-child(4):not(:last-child) i { background: #ffc682 }
+.stripBars span:nth-child(5) i { background: #c5eaff }
+#stripMonitor small {
+	display: block;
+	color: var(--c-c);
+	margin: 4px 10px;
+	font-size: 13px;
+}
+#stripSave { margin: 6px 0 12px }
+
 #info #imgw {
 	margin: 8px auto;
 }

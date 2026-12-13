@@ -370,7 +370,7 @@ class PixelBusAllocator {
   }
 
 // One-wire buses require properties (built from the resolved LED type). Clocked 2-pin buses ignore them.
-static WLEDpixelBus::PixelBus* create(uint8_t busType, uint8_t* pins, uint16_t len, uint8_t colorOrder, uint8_t driverType = BUSDRV_RMT, uint8_t busSpeedFactor = 100, uint16_t frequencykHz = 0, const WLEDpixelBus::BusProperties* properties = nullptr) {
+static WLEDpixelBus::PixelBus* create(uint8_t busType, uint8_t* pins, uint16_t len, uint8_t colorOrder, uint8_t driverType = BUSDRV_RMT, uint8_t busSpeedFactor = 100, uint16_t frequencykHz = 0, WLEDpixelBus::BusProperties* properties = nullptr) {
     if (!busTypeIsDigital(busType)) return nullptr;
 
     // Clocked chips are not part of the one-wire property path and do not share the parallel-type lock.
@@ -426,7 +426,9 @@ static WLEDpixelBus::PixelBus* create(uint8_t busType, uint8_t* pins, uint16_t l
     #endif
 
     if (!properties) return nullptr; // one-wire buses are created from an explicit property set
-    WLEDpixelBus::BusProperties wire = *properties;
+    // Keep the resolved timing with the bus. Its refresh budget must match
+    // the timing sent to the driver, including shared timing and speed scaling.
+    WLEDpixelBus::BusProperties& wire = *properties;
     // Caller should already have used checkParallelType(). If it did not, keep the shared clock consistent.
     if (sharedTimingType != requestedType) wire.timing = WLEDpixelBus::getLedTiming(sharedTimingType);
     if (busSpeedFactor != 100) {

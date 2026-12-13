@@ -84,6 +84,8 @@ struct FakePixelBus {
   std::vector<uint32_t> pixels = std::vector<uint32_t>(32, 0);
   std::vector<uint16_t> wwcw = std::vector<uint16_t>(32, 0);
   unsigned shows = 0;
+  uint8_t lastScale = 255;
+  void scaleEncodeBuffer(uint8_t scale) { lastScale = scale; }
   uint8_t getBusBri() const { return _busBri; }
   void setPixelColor(unsigned pix, uint32_t c, uint16_t cct) {
     if (pix < pixels.size()) { pixels[pix] = c; wwcw[pix] = cct; }
@@ -131,6 +133,11 @@ struct BusDigital : public Bus {
   uint32_t _frameTimeUs = 7880; // ~200 SK6812 LEDs
   uint8_t _milliAmpsPerLed = 55;
   uint32_t _colorSum = 0;
+  uint32_t _milliAmpsTotal = 0;
+  uint16_t _milliAmpsLimit = 0;
+  uint16_t getLength() const { return _len; }
+  void estimateCurrent();
+  void applyBriLimit(uint8_t newBri);
   FakePixelBus _fakeBus;
   FakePixelBus* _busPtr = &_fakeBus;
 

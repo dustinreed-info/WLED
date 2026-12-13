@@ -287,6 +287,175 @@ int main() {
     CHECK(std::fabs(sumW / 8.0 - 40.5 * scale) < 0.15);
   }});
 
+  cases.push_back({"Independent current estimates reset on limited and exempt outputs", [] {
+    BusDigital limited, exempt;
+    resetColorState(limited); resetColorState(exempt);
+    limited._milliAmpsLimit = 900;
+    limited._colorSum = exempt._colorSum = 32U * 4U * 255U;
+    limited.estimateCurrent();
+    exempt.estimateCurrent();
+    limited.applyBriLimit(0);
+    exempt.applyBriLimit(0);
+    CHECK(limited._colorSum == 0 && exempt._colorSum == 0);
+    CHECK(limited._milliAmpsTotal == 900 && exempt._milliAmpsTotal == 1792);
+    CHECK(limited._fakeBus.lastScale == 129 && exempt._fakeBus.lastScale == 255);
+    exempt.estimateCurrent();
+    CHECK(exempt._milliAmpsTotal == 32);
+    CHECK(limited._milliAmpsTotal == 900);
+  }});
+
+  cases.push_back({"Large WS2805 estimates remain above 65535 mA before limiting", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._type = TYPE_WS2805;
+    bus._hasCCT = true;
+    bus._len = 1200;
+    bus._milliAmpsLimit = 8000;
+    bus._colorSum = uint32_t(bus._len) * 5U * 255U;
+    bus.estimateCurrent();
+    CHECK(bus._milliAmpsTotal == 67200U);
+    bus.applyBriLimit(0);
+    CHECK(bus._fakeBus.lastScale == 31 && bus._milliAmpsTotal == 8000U);
+    CHECK(bus._colorSum == 0);
+  }});
+
+  cases.push_back({"Strip monitor samples only on demand, handles contention, rollover and reconfiguration", [] {
+    StripMonitor monitor;
+    StripFrame view{};
+    unsigned calls = 0;
+    auto fill = [&](StripFrame& frame) {
+      ++calls;
+      CHECK(!monitor.request(view)); // a busy writer never exposes a partial sample
+      frame.count = 1;
+      frame.outputs[0].sums[3] = calls;
+    };
+    monitor.onShow(100, fill);
+    CHECK(calls == 0 && !monitor.request(view));
+    monitor.onShow(UINT32_MAX - 100U, fill);
+    CHECK(calls == 1 && monitor.request(view));
+    CHECK(view.shows == 2 && view.outputs[0].sums[3] == 1);
+    monitor.onShow(148, fill); // 249 ms later
+    CHECK(calls == 1);
+    monitor.onShow(149, fill);
+    CHECK(calls == 2 && monitor.request(view));
+    CHECK(view.shows == 4 && view.outputs[0].sums[3] == 2);
+    monitor.invalidate();
+    CHECK(!monitor.request(view));
+    monitor.onShow(150, [](StripFrame& frame) { CHECK(!frame.more && frame.count == 0); });
+    CHECK(monitor.request(view) && view.count == 0 && view.shows == 5);
+    monitor.onShow(450, [](StripFrame&) {});
+    monitor.onShow(800, fill);
+    CHECK(calls == 2);
+  }});
+
+  cases.push_back({"Channel totals follow wire order, omit skipped LEDs and preserve both white channels", [] {
+    TestOutput output;
+    uint32_t sum[5]{};
+    uint8_t pixels[]{255,255,255,255,255, 2,1,3,5,4, 7,6,8,10,9};
+    output._numPixels = 3;
+    output._pixelData = pixels;
+    output._encoder._pixelFormat = 5;
+    output._encoder._idxW = 4;
+    output._encoder._idxCW = 3;
+    CHECK(output.sumWhiteChannels(1, 2, 5, sum));
+    CHECK(sum[0] == 7 && sum[1] == 9 && sum[2] == 11 && sum[3] == 13 && sum[4] == 15);
+    CHECK(!output.sumWhiteChannels(2, 2, 5, sum));
+    CHECK(!output.sumWhiteChannels(3, 1, 5, sum));
+    CHECK(!output.sumWhiteChannels(1, 1, 4, sum));
+    output._encoder._pixelFormat = 0x45; // custom mapping
+    CHECK(!output.sumWhiteChannels(0, 3, 5, sum));
+    output._encoder._pixelFormat = 4;
+    output._encoder._idxW = 3;
+    output._encoder._invertMask = 1;
+    CHECK(!output.sumWhiteChannels(0, 3, 4, sum));
+    output._encoder._invertMask = 0;
+    output._pixelData = pixels + 5;
+    output._numPixels = 1;
+    uint32_t rgbw[5]{};
+    CHECK(output.sumWhiteChannels(0, 1, 4, rgbw));
+    CHECK(rgbw[0] == 1 && rgbw[1] == 2 && rgbw[2] == 3 && rgbw[3] == 5 && !rgbw[4]);
+    output._pixelData = nullptr;
+    CHECK(!output.sumWhiteChannels(0, 1, 4, rgbw));
+  }});
+
+  cases.push_back({"WS2805 complementary ranks keep separate warm and cool means and bound the combined swing", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._type = TYPE_WS2805;
+    bus._hasCCT = true;
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    bus._ditherBits = 3;
+    for (int blend : {-85, 0, 85}) {
+      Bus::_cctBlend = blend;
+      for (int cct = 0; cct < 256; ++cct) {
+        Bus::_cct = cct;
+        for (unsigned w : {1U, 16U, 17U, 127U, 128U, 239U, 240U, 241U, 256U, 2559U, 65280U}) {
+          uint16_t ww, cw;
+          Bus::calculateCCTQ8(w, 0, cct, ww, cw);
+          unsigned warm = 0, cool = 0, lo = 510, hi = 0;
+          for (unsigned phase = 0; phase < 8; ++phase) {
+            bus._ditherPhase = phase;
+            bus.setPixelColorQ8(9, 0, 0, 0, w);
+            CctPixel out{};
+            out.wwcw = bus._fakeBus.wwcw[9];
+            warm += out.ww;
+            cool += out.cw;
+            const unsigned combined = out.ww + out.cw;
+            lo = std::min(lo, combined);
+            hi = std::max(hi, combined);
+          }
+          CHECK(hi - lo <= 1);
+          CHECK(warm == (ww + 15U) / 32U && cool == (cw + 15U) / 32U);
+        }
+      }
+    }
+  }});
+
+  cases.push_back({"Uniform RGBW and RGBCCT fields balance odd and even LEDs over each 16-pixel span", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    bus._ditherBits = 3;
+    Bus::_cct = 105;
+    for (const auto type : {TYPE_WS2805, TYPE_SK6812_RGBW}) {
+      bus._type = type;
+      bus._hasCCT = type == TYPE_WS2805;
+      for (unsigned q = 0; q <= 255; ++q) {
+        for (unsigned phase = 0; phase < 8; ++phase) {
+          bus._ditherPhase = phase;
+          int delta[5]{};
+          for (unsigned i = 0; i < 16; ++i) {
+            bus.setPixelColorQ8(i, q, 255 - q, 3 * q, 7 * q);
+            const uint32_t c = bus._fakeBus.pixels[i];
+            CctPixel out{};
+            out.wwcw = bus._fakeBus.wwcw[i];
+            const int sign = i % 2 ? 1 : -1;
+            delta[0] += sign * R(c);
+            delta[1] += sign * G(c);
+            delta[2] += sign * B(c);
+            delta[3] += sign * (bus._hasCCT ? out.ww : W(c));
+            delta[4] += sign * out.cw;
+          }
+          for (int d : delta) CHECK(d == 0);
+        }
+      }
+    }
+  }});
+
+  cases.push_back({"SK6812 eight-phase whites complement red thresholds and keep the nearest duty", [] {
+    BusDigital bus; resetColorState(bus);
+    bus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    bus._ditherBits = 3;
+    for (unsigned q = 0; q <= 255; ++q) {
+      unsigned white = 0;
+      for (unsigned phase = 0; phase < 8; ++phase) {
+        bus._ditherPhase = phase;
+        bus.setPixelColorQ8(3, 257 - q, 0, 0, q);
+        const uint32_t c = bus._fakeBus.pixels[3];
+        white += W(c);
+        CHECK(R(c) + W(c) == 1);
+      }
+      CHECK(white == (q + 15U) / 32U);
+    }
+  }});
+
   unsigned failures = 0;
   for (const auto& entry : cases) {
     try {

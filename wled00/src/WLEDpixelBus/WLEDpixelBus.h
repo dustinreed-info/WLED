@@ -212,6 +212,21 @@ public:
     return RGBW32(in[_idxR], in[_idxG], in[_idxB], in[_idxW]); // WW→W, CW dropped (lossy)
   }
 
+#ifdef ARDUINO_ARCH_ESP32
+  // Read only complete 8-bit permutations, in logical channel order.
+  bool sumWhiteChannels(const uint8_t* data, uint16_t length, uint8_t channels, uint32_t* sums) const {
+    if ((channels != 4 && channels != 5) || _pixelFormat != channels || hasInvertedChannels()) return false;
+    for (uint16_t i = 0; i < length; ++i, data += channels) {
+      sums[0] += data[_idxR];
+      sums[1] += data[_idxG];
+      sums[2] += data[_idxB];
+      sums[3] += data[_idxW];
+      if (channels == 5) sums[4] += data[_idxCW];
+    }
+    return true;
+  }
+#endif
+
   // Fast encode — 16-bit. Note: only 16bit colors scale during encoding, for 8bit colors, scaling happens in BusDigital
   inline void encodeRGB16(uint32_t c, uint8_t* out, uint16_t bri) const {
     writeU16(out, _idxR, R(c), bri);
@@ -419,6 +434,14 @@ public:
     }
     return true;
   }
+
+#ifdef ARDUINO_ARCH_ESP32
+  // Called before transmission, after any ABL scaling. Omit skipped pixels.
+  bool sumWhiteChannels(uint16_t skip, uint16_t length, uint8_t channels, uint32_t* sums) const {
+    if (!_pixelData || skip >= _numPixels || !length || length > _numPixels - skip) return false;
+    return _encoder.sumWhiteChannels(_pixelData + size_t(skip) * _encoder.getBytesPerPixel(), length, channels, sums);
+  }
+#endif
 
   // Decode one pixel back from _encodeBuffer (lossy, used if no global buffer is available)
   // Note: buses with non-linear encoding (e.g. Esp8266DmaBus 4-step) must override this.
