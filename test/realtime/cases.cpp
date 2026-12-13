@@ -11,6 +11,7 @@ static void reset() {
   realtimeFadeDir=RealtimeFadeDir::None; realtimeFadeStart=0; realtimeFadeDur=0;
   realtimeFadeFromBri16=0; realtimeFadeToBri16=0; realtimeFadeCurrBri16=0;
   lastRealtimePacketShowMs=0;
+  ddpDelivery = DdpDelivery{};
   ddpEntry=DdpTiming{}; ddpLocked=DdpTiming{}; ddpPresent=DdpTiming{}; ddpWaitMaxMs=0;
   ddpRecent=DdpGaps{}; ddpDiscards=0; ddpGaps=0; ddpLastGapMs=0; ddpLongestGapMs=0;
   ddpPushCount=0; ddpLastPushMs=0; realtimeTimeoutMs=2500; fakeTime=100;
@@ -952,6 +953,104 @@ int main() {
     CHECK(stateUpdatedCalls==1 && bri==210 && strip.main.start==2 && strip.main.stop==10);
     CHECK(strip.main.mode==42 && strip.main.segColors[0]==RGBW32(11,22,33,44));
     CHECK(toki.now.sec==0x80000000U);
+  }});
+  cases.push_back({"all 16-bit RGB48 and RGBW64 samples match the original Q8.8 conversion", [] {
+    for (unsigned channels : {3U, 4U}) {
+      auto p = packet(0, channels == 4, std::vector<byte>(channels * 2));
+      p.dataType = channels == 4 ? 0x1C : 0x0C;
+      for (unsigned value = 0; value <= 65535U; ++value) {
+        for (unsigned ch = 0; ch < channels; ++ch) {
+          const uint16_t word = value + ch * 257U;
+          p.data[2 * ch] = word >> 8;
+          p.data[2 * ch + 1] = word;
+        }
+        handleDDPPacket(&p, DDP_HEADER_LEN + channels * 2);
+        CHECK(strip.hasRealtimeRgb16());
+        for (unsigned ch = 0; ch < channels; ++ch) {
+          const uint16_t word = value + ch * 257U;
+          CHECK(strip._realtimeRgb16[ch] == (uint32_t(word) * 65280U + 32768U) / 65535U);
+        }
+        if (channels == 3) CHECK(!strip._realtimeRgb16[3]);
+        fakeTime += 8;
+      }
+    }
+  }});
+  cases.push_back({"DDP replacement, empty PUSH and dither count one fresh bus submission", [] {
+    strip.frameTime = 2;
+    BusManager::busesReady = false;
+    BusManager::ditherRefreshNeeded = true;
+    auto p = packet(0, false, {10,20,30});
+    auto empty = packet(0, false, {});
+    for (byte i = 1; i <= 4; ++i) {
+      p.data[0] = i;
+      handleDDPPacket(&p, 13);
+      checkRealtimeMaintenance();
+      ++fakeTime;
+    }
+    handleDDPPacket(&empty, 10);
+    CHECK(ddpDelivery.pending && ddpDelivery.ready == 4 && ddpDelivery.coalesced == 3);
+    CHECK(ddpDelivery.shown == 0 && ddpDelivery.cleared == 0);
+    BusManager::busesReady = true;
+    fakeTime = 112;
+    checkRealtimeMaintenance();
+    CHECK(R(strip.shown[0]) == 4 && !ddpDelivery.pending && ddpDelivery.shown == 1);
+    CHECK(ddpDelivery.lastAge == 9 && ddpDelivery.maxAge == 9);
+    CHECK(ddpDelivery.ageBins[6] == 1 && DDP_BOUNDS[6] == 10);
+    fakeTime += 8;
+    checkRealtimeMaintenance();
+    CHECK(strip.shows == 2 && ddpDelivery.shown == 1);
+    fakeTime += 8;
+    handleDDPPacket(&p, 13);
+    checkRealtimeMaintenance();
+    CHECK(ddpDelivery.shown == 2 && ddpDelivery.ageBins[0] == 1);
+    CHECK(ddpDelivery.maxAge == 9 && ddpDelivery.lastAge == 0);
+  }});
+  cases.push_back({"DDP pending update cleared on exit and sender change", [] {
+    auto p = packet(0, false, {10,20,30});
+    handleDDPPacket(&p, 13, 1);
+    handleDDPPacket(&p, 13, 2);
+    CHECK(ddpDelivery.pending && ddpDelivery.ready == 2 && ddpDelivery.cleared == 1);
+    exitRealtime();
+    CHECK(ddpDelivery.cleared == 2 && !ddpDelivery.pending && !ddpDelivery.shown);
+    clearDdpPending();
+    CHECK(ddpDelivery.cleared == 2 && !ddpDelivery.coalesced);
+    realtimeOverride = 1;
+    handleDDPPacket(&p, 13, 2);
+    CHECK(!ddpDelivery.pending && ddpDelivery.ready == 2);
+  }});
+  cases.push_back({"DDP delay uses the latest PUSH across clock rollover and staged chunks", [] {
+    fakeTime = UINT32_MAX - 15;
+    auto p = packet(0, false, {10,20,30});
+    handleDDPPacket(&p, 13);
+    checkRealtimeMaintenance();
+    p.flags &= ~DDP_FLAGS_PUSH;
+    fakeTime += 4;
+    handleDDPPacket(&p, 13);
+    CHECK(!ddpDelivery.pending && ddpDelivery.ready == 1);
+    fakeTime = UINT32_MAX - 4;
+    auto end = packet(3, false, {40,50,60});
+    handleDDPPacket(&end, 13);
+    fakeTime = 3;
+    checkRealtimeMaintenance();
+    CHECK(ddpDelivery.ready == 2 && ddpDelivery.shown == 2 && ddpDelivery.lastAge == 8);
+    CHECK(ddpDelivery.ageBins[5] == 1 && !ddpDelivery.pending);
+  }});
+  cases.push_back({"DDP delivery accounting remains balanced over mixed bursts and pauses", [] {
+    strip.frameTime = 2;
+    BusManager::ditherRefreshNeeded = true;
+    auto p = packet(0, false, {10,20,30});
+    for (unsigned n = 1; n <= 10000; ++n) {
+      fakeTime += (n * 7U) % 13U;
+      BusManager::busesReady = n % 5U != 0;
+      if (n % 3U) handleDDPPacket(&p, 13);
+      if (n % 13U == 0) handleDDPPacket(&p, 13);
+      if (n % 401U == 0) exitRealtime();
+      checkRealtimeMaintenance();
+      CHECK(ddpDelivery.ready == ddpDelivery.shown + ddpDelivery.coalesced + ddpDelivery.cleared + ddpDelivery.pending);
+    }
+    uint32_t count = 0;
+    for (uint32_t b : ddpDelivery.ageBins) count += b;
+    CHECK(count == ddpDelivery.shown && count > 1000);
   }});
   unsigned failures=0;
   for (const auto& entry : cases) {

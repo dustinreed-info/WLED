@@ -117,9 +117,13 @@ describe('Script', () => {
     await checkIfBuiltFilesExist();
   }
 
-  async function checkIfFileWasNewlyCreated(file) {
-    const modifiedTime = fs.statSync(file).mtimeMs;
-    assert(Date.now() - modifiedTime < 850, file + ' was not modified');
+  // Compare the same output across one invocation. Other pages can finish
+  // much later than this one, particularly when the compiler is running.
+  async function expectRebuild(resultFile, flag = '') {
+    const file = path.join(folderPath, resultFile);
+    const before = fs.statSync(file).mtimeMs;
+    await execPromise('node tools/cdata.js ' + flag);
+    assert(fs.statSync(file).mtimeMs > before, file + ' was not modified');
   }
 
   async function testFileModification(sourceFilePath, resultFile) {
@@ -132,9 +136,7 @@ describe('Script', () => {
     await new Promise(resolve => setTimeout(resolve, 1400));
 
     // run script cdata.js again and wait for it to finish
-    await execPromise('node tools/cdata.js');
-
-    await checkIfFileWasNewlyCreated(path.join(folderPath, resultFile));
+    await expectRebuild(resultFile);
   }
 
   describe('should build if', () => {
@@ -159,11 +161,9 @@ describe('Script', () => {
     it('script was executed with -f or --force', async () => {
       await execPromise('node tools/cdata.js');
       await new Promise(resolve => setTimeout(resolve, 1000));
-      await execPromise('node tools/cdata.js --force');
-      await checkIfFileWasNewlyCreated(path.join(folderPath, 'html_ui.h'));
+      await expectRebuild('html_ui.h', '--force');
       await new Promise(resolve => setTimeout(resolve, 1000));
-      await execPromise('node tools/cdata.js -f');
-      await checkIfFileWasNewlyCreated(path.join(folderPath, 'html_ui.h'));
+      await expectRebuild('html_ui.h', '-f');
     });
 
     it('a file changes', async () => {

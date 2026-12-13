@@ -122,7 +122,38 @@ struct DdpTiming {
 };
 
 static DdpTiming ddpEntry, ddpLocked, ddpPresent;
-static bool ddpFrameReady;
+// Count display-ready updates separately from datagrams and dither refreshes.
+// Partial updates can accumulate into one presentation, so coalescing is not loss.
+struct DdpDelivery {
+  uint32_t ready = 0, coalesced = 0, cleared = 0, shown = 0;
+  uint32_t arrivedAt = 0, lastAge = 0, maxAge = 0;
+  uint32_t ageBins[DDP_BOUND_COUNT + 1] = {};
+  bool pending = false;
+
+  void queue(uint32_t arrival) {
+    ++ready;
+    if (pending) ++coalesced;
+    pending = true;
+    arrivedAt = arrival;
+  }
+
+  void clear() {
+    if (pending) ++cleared;
+    pending = false;
+  }
+
+  // Measure the latest contributing callback through submission to the buses.
+  void present(uint32_t now) {
+    pending = false;
+    ++shown;
+    lastAge = now - arrivedAt;
+    maxAge = std::max(maxAge, lastAge);
+    size_t bin = 0;
+    while (bin < DDP_BOUND_COUNT && lastAge > DDP_BOUNDS[bin]) ++bin;
+    ++ageBins[bin];
+  }
+};
+static DdpDelivery ddpDelivery;
 static uint32_t ddpWaitMaxMs;
 #ifdef ARDUINO_ARCH_ESP32
 // WebSocket and UDP can call the same decoder. Do not make either wait
@@ -147,9 +178,10 @@ static void recordDdpEntry(uint32_t now) {
 // Called under the frame guard immediately before handing pixels to the buses.
 // Dither repeats, brightness ramps and packets replaced before show do not count.
 void recordDdpPresentation() {
-  if (!ddpFrameReady) return;
-  ddpFrameReady = false;
-  ddpPresent.record(millis());
+  if (!ddpDelivery.pending) return;
+  const uint32_t now = millis();
+  ddpDelivery.present(now);
+  ddpPresent.record(now);
 }
 
 // HyperHDR uses one sequence per frame and full 1440-byte chunks. Learn that
@@ -230,7 +262,7 @@ struct DdpPending {
 static DdpPending ddpPending;
 
 void clearDdpPending() {
-  ddpFrameReady = false;
+  ddpDelivery.clear();
   ddpPending.discard();
   ddpStream = DdpStream{};
   p_free(ddpPending.bytes);
@@ -247,6 +279,7 @@ void serializeDdpStats(JsonObject root, bool compact, bool bins) {
     byte bits;
     DdpGaps::Counts recent;
     DdpTiming entry, locked, present;
+    DdpDelivery delivery;
   };
   static Snapshot sample{};
   static bool available = false;
@@ -265,6 +298,7 @@ void serializeDdpStats(JsonObject root, bool compact, bool bins) {
       sample.at = millis();
       sample.locked = ddpLocked;
       sample.present = ddpPresent;
+      sample.delivery = ddpDelivery;
       sample.waitMax = ddpWaitMaxMs;
       sample.rx = ddpPacketsRx;
       sample.drop = ddpDroppedSeq;
@@ -320,6 +354,21 @@ void serializeDdpStats(JsonObject root, bool compact, bool bins) {
   if (bins) {
     JsonArray bounds = info.createNestedArray(F("bounds"));
     for (auto limit : DDP_BOUNDS) bounds.add(limit);
+    // Keep the normal dashboard and /json/info response sizes unchanged.
+    const DdpDelivery& d = sample.delivery;
+    JsonObject delivery = info.createNestedObject(F("delivery"));
+    delivery[F("ready")] = d.ready;
+    delivery[F("coalesced")] = d.coalesced;
+    delivery[F("cleared")] = d.cleared;
+    delivery[F("shown")] = d.shown;
+    delivery[F("pending")] = d.pending;
+    if (d.pending) delivery[F("pendingAge")] = uint32_t(sample.at - d.arrivedAt);
+    if (d.shown) {
+      delivery[F("lastAge")] = d.lastAge;
+      delivery[F("maxAge")] = d.maxAge;
+    }
+    JsonArray ageBins = delivery.createNestedArray(F("ageBins"));
+    for (auto value : d.ageBins) ageBins.add(value);
   }
   auto timing = [&](JsonObject out, const DdpTiming& t) {
     out[F("n")] = t.count;
@@ -460,7 +509,11 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender)
         start++;
       }
       auto toQ8 = [](uint16_t v16) -> uint16_t {
-        return (uint16_t)(((uint32_t)v16 * 65280U + 32768U) / 65535U);
+        // Q8.8 = round(v * 256 / 257) = v - floor((v + 128) / 257).
+        // For t = 257*q + r here, q <= 255 and 0 <= r <= 256. Subtracting
+        // t >> 8 leaves 256*q plus a remainder in [0,255], even at r = 256.
+        const uint32_t t = uint32_t(v16) + 128U;
+        return uint16_t(v16 - ((t - (t >> 8)) >> 8));
       };
       if (ddpIs16BitRgbw) {
         for (uint32_t i = start; remaining >= 8U; i++, c += 8U, remaining -= 8U) {
@@ -524,7 +577,7 @@ static void handleDDPPacket(e131_packet_t* p, size_t packetLen, uint32_t sender)
 
   ddpStream.seenPush |= push;
   if (!ddpStream.seenPush || push) { // if we've never seen a push, or this is one, render display
-    if (updated) ddpFrameReady = true;
+    if (updated) ddpDelivery.queue(arrival);
     e131NewDataPushed = push;
     e131NewData = true;
     e131LastSequenceNumber[0] = sn;
