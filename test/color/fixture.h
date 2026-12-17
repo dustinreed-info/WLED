@@ -127,10 +127,10 @@ struct BusDigital : public Bus {
   uint8_t _protocolType = TYPE_SK6812_RGBW;
   bool _hasColorOrderMap = false;
   bool _isSoftwareDimmed = true;
-  uint8_t _ditherBits = 0;
-  uint8_t _slowFrameCount = 0;
-  uint8_t _ditherPhase = 0;
-  uint32_t _lastShowUs = 0;
+  static inline uint8_t _ditherBits = 0;
+  static inline uint8_t _slowFrameCount = 0;
+  static inline uint8_t _ditherPhase = 0;
+  static inline uint32_t _lastShowUs = 0;
   uint32_t _frameTimeUs = 7880; // ~200 SK6812 LEDs
   uint8_t _milliAmpsPerLed = 55;
   uint32_t _colorSum = 0;
@@ -143,6 +143,8 @@ struct BusDigital : public Bus {
   FakePixelBus* _busPtr = &_fakeBus;
 
   bool needsRealtimeDitherRefresh(bool hasSubLsbInput = false) const;
+  static void resetDitherClock();
+  static void advanceDitherClock();
   void show();
   void encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8, uint32_t cRaw);
   void setPixelColor(unsigned pix, uint32_t c);

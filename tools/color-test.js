@@ -69,6 +69,8 @@ it('color accuracy, Q8.8 gamma/WB, SK6812 auto-white, dithering, and ABL roundin
   source += extract(busMgr, 'void BusDigital::estimateCurrent(') + '\n';
   source += extract(busMgr, 'void BusDigital::applyBriLimit(') + '\n';
   source += extract(busMgr, 'bool BusDigital::needsRealtimeDitherRefresh(') + '\n';
+  source += extract(busMgr, 'void BusDigital::resetDitherClock(') + '\n';
+  source += extract(busMgr, 'void BusDigital::advanceDitherClock(') + '\n';
   source += extract(busMgr, 'void BusDigital::show(') + '\n';
   source += extract(busMgr, 'void BusDigital::encodePixelQ8(') + '\n';
   source += extract(busMgr, 'void BusDigital::setPixelColor(') + '\n';

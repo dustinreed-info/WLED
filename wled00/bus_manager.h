@@ -137,6 +137,7 @@ class Bus {
       setPixelColor(pix, RGBW32(r, g, b, w));
     }
     virtual bool     needsRealtimeDitherRefresh(bool /*hasSubLsbInput*/ = false) const { return false; }
+    virtual uint32_t getFrameTimeUs() const                     { return 0; }
     virtual void     setBrightness(uint8_t b)                   { setBrightness16((uint16_t)b << 8); };
     virtual void     setBrightness16(uint16_t b)                { _bri16 = b; };
     virtual void     setColorOrder(uint8_t co)                  {}
@@ -258,6 +259,9 @@ class BusDigital : public Bus {
     [[gnu::hot]] void setPixelColor(unsigned pix, uint32_t c) override;
     [[gnu::hot]] void setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0) override;
     bool needsRealtimeDitherRefresh(bool hasSubLsbInput = false) const override;
+    uint32_t getFrameTimeUs() const override { return _valid ? _frameTimeUs : 0; }
+    static void advanceDitherClock();
+    static void resetDitherClock();
     void setColorOrder(uint8_t colorOrder) override;
     [[gnu::hot]] uint32_t getPixelColor(unsigned pix) const override;
     uint8_t  getColorOrder() const override  { return _colorOrder; }
@@ -290,10 +294,10 @@ class BusDigital : public Bus {
     uint8_t  _protocolType; // used wire protocol: timing is shared in parallel buses, color channels can differ
     bool     _hasColorOrderMap = false;
     bool     _isSoftwareDimmed = false;
-    uint8_t  _ditherBits = 0;      // 0 = round-to-nearest, 2 = 4-phase, 3 = 8-phase
-    uint8_t  _slowFrameCount = 0;  // hysteresis counter against single-frame jitter spikes
-    uint8_t  _ditherPhase = 0;
-    uint32_t _lastShowUs = 0;
+    static uint8_t  _ditherBits;      // 0 = round-to-nearest, 2 = 4-phase, 3 = 8-phase
+    static uint8_t  _slowFrameCount;  // hysteresis counter against single-frame jitter spikes
+    static uint8_t  _ditherPhase;
+    static uint32_t _lastShowUs;
     uint32_t _frameTimeUs = 0;
     [[gnu::hot]] void encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8, uint32_t cRaw);
     uint8_t  _pins[2] = {255, 255};

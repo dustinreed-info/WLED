@@ -397,20 +397,27 @@ bool BusDigital::needsRealtimeDitherRefresh(bool hasSubLsbInput) const {
   return hasSubLsbInput || _bri16 < (255U << 8) || applyGamma || Bus::_cct >= 1900;
 }
 
-void BusDigital::show() {
-  if (!_valid) return;
-  if (BusManager::_useABL)
-    _totalBusBri = ((uint32_t)_totalBusBri * _bri16) / (255U << 8); // total applied brightness for use in restoreColorLossy (see applyBriLimit())
-  else
-    _totalBusBri = _bri16 >> 8; // if not using ABL, total bus brightness is just the bus brightness
+uint8_t  BusDigital::_ditherBits = 0;
+uint8_t  BusDigital::_slowFrameCount = 0;
+uint8_t  BusDigital::_ditherPhase = 0;
+uint32_t BusDigital::_lastShowUs = 0;
+
+void BusDigital::resetDitherClock() {
+  _ditherBits = 0;
+  _slowFrameCount = 0;
+  _ditherPhase = 0;
+  _lastShowUs = 0;
+}
+
+void BusDigital::advanceDitherClock() {
   const uint32_t nowUs = micros();
   const uint32_t dtUs = nowUs - _lastShowUs;
   _lastShowUs = nowUs;
-  // Adaptive unbiased ordered temporal dithering for high-FPS 8-bit software-dimmed buses (standalone & realtime):
+  // Adaptive unbiased ordered temporal dithering shared across all software-dimmed buses (standalone & realtime):
   //   >= ~104 FPS (<= 9.6 ms): 3-bit (8-phase, 11-bit effective)
   //   ~80-103 FPS (<= 12.5 ms): 2-bit (4-phase, 10-bit effective); holds 3-bit across single-frame WiFi jitter spikes
   //   < ~80 FPS: round-to-nearest after 2 consecutive slow frames (hysteresis against single-frame WiFi spikes)
-  if (_isSoftwareDimmed && dtUs > 0) {
+  if (dtUs > 0) {
     if (dtUs <= 9600U) {
       _ditherBits = 3;
       _slowFrameCount = 0;
@@ -433,6 +440,14 @@ void BusDigital::show() {
     _slowFrameCount = 0;
   }
   _ditherPhase = (_ditherPhase + 1U) & 7U;
+}
+
+void BusDigital::show() {
+  if (!_valid) return;
+  if (BusManager::_useABL)
+    _totalBusBri = ((uint32_t)_totalBusBri * _bri16) / (255U << 8); // total applied brightness for use in restoreColorLossy (see applyBriLimit())
+  else
+    _totalBusBri = _bri16 >> 8; // if not using ABL, total bus brightness is just the bus brightness
   _busPtr->show();
 }
 
@@ -505,24 +520,25 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
       }
     }
 
+    const uint8_t ditherBits = _isSoftwareDimmed ? _ditherBits : 0;
     uint8_t threshR = 127U, threshG = 127U, threshB = 127U, threshW = 127U;
-    if (_ditherBits == 3) {
+    if (ditherBits == 3) {
       // Swap each adjacent pair in every second block. Uniform fields then
       // have equal odd/even channel totals over 16 addresses on every show.
       const bool whiteStrip = _type == TYPE_WS2805 || _type == TYPE_SK6812_RGBW;
-      const uint8_t swapPair = whiteStrip ? ((pix >> 3U) & 1U) : 0;
-      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix) ^ swapPair) & 7U;
+      const uint8_t swapPair = whiteStrip ? ((globalPix >> 3U) & 1U) : 0;
+      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(globalPix) ^ swapPair) & 7U;
       threshR = DITHER_THRESH_8[idx];
       threshG = DITHER_THRESH_8[idx ^ 1U];
       threshB = DITHER_THRESH_8[idx ^ 2U];
       // Move the RGBW white sequence by half a cycle. This changes only
       // odd white duties and leaves each channel's pulse spacing intact.
       threshW = DITHER_THRESH_8[idx ^ (_type == TYPE_SK6812_RGBW ? 7U : 3U)];
-    } else if (_ditherBits == 2) {
+    } else if (ditherBits == 2) {
       // Balance odd/even addresses over two four-pixel blocks as well.
       const bool whiteStrip = _type == TYPE_WS2805 || _type == TYPE_SK6812_RGBW;
-      const uint8_t swapPair = whiteStrip ? ((pix >> 2U) & 1U) : 0;
-      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(pix) ^ swapPair) & 3U;
+      const uint8_t swapPair = whiteStrip ? ((globalPix >> 2U) & 1U) : 0;
+      const uint8_t idx = (_ditherPhase ^ static_cast<uint8_t>(globalPix) ^ swapPair) & 3U;
       threshR = DITHER_THRESH_4[idx];
       threshG = DITHER_THRESH_4[idx ^ 1U];
       threshB = DITHER_THRESH_4[idx ^ 2U];
@@ -543,7 +559,7 @@ void BusDigital::encodePixelQ8(unsigned pix, unsigned globalPix, uint16_t rQ8, u
     if (hasCCT()) {
       // Complementary ranks keep the combined swing within one code
       // in both temporal modes, including additive CCT blending.
-      const uint8_t threshWW = (_type == TYPE_WS2805 && _ditherBits && wwQ8 && cwQ8) ? 256U - threshB : threshW;
+      const uint8_t threshWW = (_type == TYPE_WS2805 && ditherBits && wwQ8 && cwQ8) ? 256U - threshB : threshW;
       cct.ww = quantize(wwQ8, threshWW);
       cct.cw = quantize(cwQ8, threshB);
     }
@@ -1870,7 +1886,7 @@ void BusDigital::sampleOutput(StripOutput& out) const {
   out.start = _start;
   out.length = _len;
   out.wireUs = _frameTimeUs;
-  out.phases = 1U << _ditherBits;
+  out.phases = 1U << (_isSoftwareDimmed ? _ditherBits : 0);
   out.limit = BusManager::_useABL ? _totalBusBri : 255;
   const uint8_t channels = _type == TYPE_WS2805 ? 5 : 4;
   // A per-range remap changes the meaning of wire positions within the strip.
@@ -1902,6 +1918,7 @@ void BusManager::removeAll() {
   //prevents crashes due to deleting busses while in use.
   while (!canAllShow()) yield();
   busses.clear();
+  BusDigital::resetDitherClock();
   // Reset channel tracking for fresh allocation
   PixelBusAllocator::resetChannelTracking();
 }
@@ -2008,6 +2025,7 @@ void BusManager::show() {
   for (auto &bus : busses) {
     if (bus->getDriverType() != BUSDRV_BITBANG) bus->show();
   }
+  BusDigital::advanceDitherClock();
 }
 
 void BusManager::blank() {
@@ -2034,10 +2052,12 @@ void IRAM_ATTR BusManager::setPixelColorQ8(unsigned pix, uint16_t rQ8, uint16_t 
 }
 
 bool BusManager::needsRealtimeDitherRefresh(bool hasSubLsbInput) {
+  bool needed = false;
   for (const auto &bus : busses) {
-    if (bus->needsRealtimeDitherRefresh(hasSubLsbInput)) return true;
+    if (bus->getFrameTimeUs() > 11500U) return false;
+    if (bus->needsRealtimeDitherRefresh(hasSubLsbInput)) needed = true;
   }
-  return false;
+  return needed;
 }
 
 void BusManager::setSegmentCCT(int16_t cct, bool allowWBCorrection) {

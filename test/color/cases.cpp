@@ -3,6 +3,7 @@
 static void resetColorState(BusDigital &bus) {
   bus = BusDigital{};
   bus._busPtr = &bus._fakeBus;
+  BusDigital::resetDitherClock();
   Bus::_gAWM = AW_GLOBAL_DISABLED;
   Bus::_cct = -1;
   Bus::_cctBlend = 0;
@@ -194,14 +195,14 @@ int main() {
 
   cases.push_back({"adaptive _ditherBits switches cleanly across 3-bit, 2-bit, and hysteresis-guarded off", [] {
     BusDigital bus; resetColorState(bus);
-    bus._lastShowUs = 100000U;
-    fakeMicros = 108600U; bus.show(); CHECK(bus._ditherBits == 3); // 8.6ms (~116 FPS) -> 3-bit
-    fakeMicros = 117900U; bus.show(); CHECK(bus._ditherBits == 3); // 9.3ms (~108 FPS) -> stays cleanly in 3-bit
-    fakeMicros = 128400U; bus.show(); CHECK(bus._ditherBits == 3); // single 10.5ms WiFi jitter spike -> holds 3-bit
-    fakeMicros = 139400U; bus.show(); CHECK(bus._ditherBits == 2); // 2nd consecutive 11.0ms (~91 FPS) -> cleanly 2-bit
-    fakeMicros = 159400U; bus.show(); CHECK(bus._ditherBits == 2); // single 20ms spike -> hysteresis holds 2-bit
-    fakeMicros = 179400U; bus.show(); CHECK(bus._ditherBits == 0); // 2nd consecutive slow frame -> cleanly off
-    fakeMicros = 187400U; bus.show(); CHECK(bus._ditherBits == 3); // recovers immediately at 8.0ms
+    BusDigital::_lastShowUs = 100000U;
+    fakeMicros = 108600U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 3); // 8.6ms (~116 FPS) -> 3-bit
+    fakeMicros = 117900U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 3); // 9.3ms (~108 FPS) -> stays cleanly in 3-bit
+    fakeMicros = 128400U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 3); // single 10.5ms WiFi jitter spike -> holds 3-bit
+    fakeMicros = 139400U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 2); // 2nd consecutive 11.0ms (~91 FPS) -> cleanly 2-bit
+    fakeMicros = 159400U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 2); // single 20ms spike -> hysteresis holds 2-bit
+    fakeMicros = 179400U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 0); // 2nd consecutive slow frame -> cleanly off
+    fakeMicros = 187400U; BusDigital::advanceDitherClock(); CHECK(BusDigital::_ditherBits == 3); // recovers immediately at 8.0ms
   }});
 
   cases.push_back({"needsRealtimeDitherRefresh respects wire-time budget and fractional work", [] {
@@ -495,6 +496,62 @@ int main() {
       }
       CHECK(white == (q + 15U) / 32U);
     }
+  }});
+
+  cases.push_back({"Multi-bus split, reversed, and skipped outputs match single-strip globalPix dithering and stay phase-locked", [] {
+    BusDigital single, busA, busB, hwBus;
+    resetColorState(single);
+    busA = BusDigital{}; busA._busPtr = &busA._fakeBus;
+    busB = BusDigital{}; busB._busPtr = &busB._fakeBus;
+    hwBus = BusDigital{}; hwBus._busPtr = &hwBus._fakeBus;
+    single._autoWhiteMode = busA._autoWhiteMode = busB._autoWhiteMode = hwBus._autoWhiteMode = RGBW_MODE_MANUAL_ONLY;
+    realtimeMode = REALTIME_MODE_DDP;
+    realtimeHasWhite = true;
+
+    single._start = 0; single._len = 16;
+    busA._start = 0;   busA._len = 7;
+    busB._start = 7;   busB._len = 9; busB._reversed = true; busB._skip = 2;
+    hwBus._isSoftwareDimmed = false;
+
+    // Showing multiple buses in one presentation frame must not advance or desync the shared dither phase.
+    BusDigital::_lastShowUs = 100000U;
+    fakeMicros = 108000U;
+    const uint8_t phaseBefore = BusDigital::_ditherPhase;
+    busA.show();
+    busB.show();
+    CHECK(BusDigital::_ditherPhase == phaseBefore);
+    BusDigital::advanceDitherClock();
+    CHECK(BusDigital::_ditherBits == 3 && BusDigital::_ditherPhase == ((phaseBefore + 1U) & 7U));
+
+    for (uint8_t bits : {uint8_t(3), uint8_t(2)}) {
+      BusDigital::_ditherBits = bits;
+      for (unsigned phase = 0; phase < 8; ++phase) {
+        BusDigital::_ditherPhase = phase;
+        for (unsigned g = 0; g < 16; ++g) {
+          single.setPixelColorQ8(g, 128, 64, 192, 96);
+          if (g < 7) busA.setPixelColorQ8(g, 128, 64, 192, 96);
+          else       busB.setPixelColorQ8(g - 7, 128, 64, 192, 96);
+        }
+        // Every logical pixel must match single-strip dithering bit-for-bit across the bus seam.
+        for (unsigned g = 0; g < 16; ++g) {
+          uint32_t splitOut = 0;
+          if (g < 7) {
+            splitOut = busA._fakeBus.pixels[g];
+          } else {
+            const unsigned wireIdx = (busB._len - (g - 7) - 1) + busB._skip;
+            splitOut = busB._fakeBus.pixels[wireIdx];
+          }
+          CHECK(splitOut == single._fakeBus.pixels[g]);
+        }
+        // Non-software-dimmed bus must still bypass dithering (exact round-to-nearest) even when shared clock is active.
+        hwBus.setPixelColorQ8(0, 128, 127, 255, 0);
+        const uint32_t hwOut = hwBus._fakeBus.pixels[0];
+        CHECK(R(hwOut) == 1 && G(hwOut) == 0 && B(hwOut) == 1 && W(hwOut) == 0);
+      }
+    }
+
+    BusDigital::resetDitherClock();
+    CHECK(BusDigital::_ditherBits == 0 && BusDigital::_ditherPhase == 0 && BusDigital::_lastShowUs == 0);
   }});
 
   unsigned failures = 0;
