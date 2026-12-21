@@ -665,6 +665,8 @@ bool deserializeConfig(JsonObject doc, bool fromFS) {
   CJSON(arlsForceMaxBri, if_live[F("maxbri")]);
   CJSON(arlsDisableGammaCorrection, if_live[F("no-gc")]); // false
   CJSON(arlsOffset, if_live[F("offset")]); // 0
+  CJSON(arlsCCT, if_live["cct"]); // -1
+  arlsCCT = constrain(arlsCCT, -1, 255);
 
 #ifndef WLED_DISABLE_ALEXA
   JsonObject if_va = interfaces["va"];
@@ -1225,6 +1227,7 @@ void serializeConfig(JsonObject root) {
   setConfigValue(if_live, F("maxbri"), arlsForceMaxBri);
   setConfigValue(if_live, F("no-gc"), arlsDisableGammaCorrection);
   setConfigValue(if_live, F("offset"), arlsOffset);
+  setConfigValue(if_live, "cct", arlsCCT);
 
 #ifndef WLED_DISABLE_ALEXA
   JsonObject if_va = interfaces.createNestedObject("va");

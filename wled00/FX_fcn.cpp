@@ -1938,7 +1938,8 @@ void WS2812FX::show() {
   uint8_t uniformCCT = 127; // neutral 50:50 CCT; used when no buffer is allocated
   if ((hasCCTBus() || correctWB) && !cctFromRgb) {
     if (!renderSegments) {
-      uniformCCT = getMainSegment().currentCCT();
+      // a fixed value keeps the picture neutral while the light's own color temperature changes over the day
+      uniformCCT = arlsCCT < 0 ? getMainSegment().currentCCT() : arlsCCT;
     } else {
       int16_t firstCCT = -1; // -1 = "no active segment seen yet"
       for (const Segment &seg : _segments) {

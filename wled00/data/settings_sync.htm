@@ -190,7 +190,9 @@ DMX mode:
 Timeout: <input name="ET" type="number" min="1" max="65000" required> ms<br>
 Force max brightness: <input type="checkbox" name="FB"><br>
 Disable realtime gamma correction: <input type="checkbox" name="RG"><br>
-Realtime LED offset: <input name="WO" type="number" min="-255" max="255" required>
+Realtime LED offset: <input name="WO" type="number" min="-255" max="255" required><br>
+Realtime white, 0 (warm) to 255 (cold): <input name="WC" type="number" min="-1" max="255" required><br>
+<i>For strips with warm and cold white LEDs on ESP32. -1 follows the main segment.</i>
 <div id="dmxInput">
 	<br>
 	<h4>Wired DMX Input</h4>
