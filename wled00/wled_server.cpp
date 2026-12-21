@@ -94,6 +94,7 @@ static bool isRequestFromLocalClient(AsyncWebServerRequest *request, bool allowP
  * names. This is plain HTTP only (the device does not serve HTTPS), so the attacker never gets a Sec-Fetch-Site header.
  * Consequence: with plain HTTP, sensitive changes need an IP address or a local host name (see isLocalHost()) in the
  * address bar; public domain names (split DNS, plain HTTP reverse proxy) are refused. HTTPS reverse proxies still work.
+ * Build with WLED_LOCAL_DOMAIN to allow local names below a registered domain of your own.
  */
 // locates "host[:port]" in an Origin or Referer URL, e.g. "http://wled.local:8080/path" -> "wled.local:8080"
 // returns its length (0 if not found) and sets *host to its start within url
@@ -111,7 +112,17 @@ static const char s_sfxInternal[]    PROGMEM = ".internal";
 static const char s_sfxHomeArpa[]    PROGMEM = ".home.arpa";
 static const char s_sfxLocalDomain[] PROGMEM = ".localdomain";
 static const char s_sfxFritzBox[]    PROGMEM = ".fritz.box";
-static const char *const localHostSuffixes[] PROGMEM = { s_sfxLocal, s_sfxLan, s_sfxInternal, s_sfxHomeArpa, s_sfxLocalDomain, s_sfxFritzBox };
+#ifdef WLED_LOCAL_DOMAIN
+// A registered domain used for local names (split DNS), e.g. -D WLED_LOCAL_DOMAIN=\".home.example.com\"
+// Only set a domain you control: every host below it may change settings.
+static const char s_sfxCustom[]      PROGMEM = WLED_LOCAL_DOMAIN;
+static_assert(sizeof(WLED_LOCAL_DOMAIN) > 2 && WLED_LOCAL_DOMAIN[0] == '.', "WLED_LOCAL_DOMAIN must start with a dot");
+#endif
+static const char *const localHostSuffixes[] PROGMEM = { s_sfxLocal, s_sfxLan, s_sfxInternal, s_sfxHomeArpa, s_sfxLocalDomain, s_sfxFritzBox,
+#ifdef WLED_LOCAL_DOMAIN
+  s_sfxCustom,
+#endif
+};
 
 // true if host (length len) ends with one of localHostSuffixes preceded by at least one character, case-insensitive
 static bool hasLocalHostSuffix(const char *host, size_t len) {
