@@ -297,6 +297,8 @@ static bool parseNotifyPacket(const uint8_t *udpIn, size_t bufSize) {
   bool applyEffects = (receiveNotificationEffects || !someSel);
   if (applyEffects && currentPlaylist >= 0) unloadPlaylist();
   bool haveSegmentOptions = ((version == 11) && (bufSize >= SEG_OFFSET + 28)) || ((version > 11) && (bufSize >= SEG_OFFSET + UDP_SEG_SIZE)); // we have at least one segment record
+  // a record stride shorter than the record itself would read overlapping data and could deactivate segments
+  if (haveSegmentOptions && udpIn[40] < (version == 11 ? 28 : UDP_SEG_SIZE)) haveSegmentOptions = false;
   bool doDeleteSegs = (version >= 11) && udpIn[39] == 0; // special case: sender has zero segments => delete all segments
   if (version > 10 && (haveSegmentOptions || doDeleteSegs) && (receiveSegmentOptions || receiveSegmentBounds)) {
     unsigned numSrcSegs = udpIn[39];
@@ -482,6 +484,15 @@ static uint32_t lastRealtimePacketShowMs = 0;
 static bool realtimeWifiSleepOverridden = false;
 #endif
 
+// Duration of the fades around a stream, 0 for none.
+static inline uint16_t realtimeFadeTime() {
+#ifdef WLED_DISABLE_GLOBAL_PIXELBUFFER
+  return 0; // realtime pixels are encoded once, so a later brightness only reaches them with the next frame
+#else
+  return transitionDelay;
+#endif
+}
+
 static inline uint16_t realtimeTargetBri16() {
   return arlsForceMaxBri ? (255U << 8) : (briT16 ? briT16 : (uint16_t(briLast) << 8));
 }
@@ -492,7 +503,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
   if (realtimeFadeDir == RealtimeFadeDir::Out) {
     // Reverse an in-progress exit fade smoothly back up to live brightness.
     const uint16_t targetBri16 = realtimeTargetBri16();
-    if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0 && realtimeFadeCurrBri16 < targetBri16) {
+    if (!realtimeOverride && !useMainSegmentOnly && realtimeFadeTime() > 0 && realtimeFadeCurrBri16 < targetBri16) {
       realtimeFadeDir = RealtimeFadeDir::In;
       realtimeFadeStart = millis();
       realtimeFadeDur = std::min<uint16_t>(transitionDelay, MAX_REALTIME_FADE_IN_MS);
@@ -505,7 +516,7 @@ void realtimeLock(uint32_t timeoutMs, byte md)
     }
   }
   if (wasInactive && !realtimeOverride) {
-    if (!useMainSegmentOnly && transitionDelay > 0) {
+    if (!useMainSegmentOnly && realtimeFadeTime() > 0) {
       const uint16_t targetBri16 = realtimeTargetBri16();
       if (briT16 < targetBri16) {
         realtimeFadeDir = RealtimeFadeDir::In;
@@ -557,7 +568,8 @@ void realtimeLock(uint32_t timeoutMs, byte md)
   if (briT16 > 0 && md == REALTIME_MODE_GENERIC) strip.show();
 }
 
-void exitRealtime() {
+// fadeInFollows: the caller fades in from black, so the last picture must not be shown at the normal brightness
+void exitRealtime(bool fadeInFollows) {
   {
 #ifdef ARDUINO_ARCH_ESP32
     RealtimeBufferGuard rtGuard(10);
@@ -576,7 +588,8 @@ void exitRealtime() {
     e131NewDataPushed = false;
     lastRealtimePacketShowMs = 0;
     BusManager::updateGammaUse();
-    strip.setBrightness(bri, true);
+    if (fadeInFollows) strip.setBrightness16(0, true);
+    else               strip.setBrightness(bri, true);
     realtimeIP[0] = 0;
 #ifdef ARDUINO_ARCH_ESP32
     if (realtimeWifiSleepOverridden) {
@@ -690,7 +703,7 @@ void handleNotifications()
       exitRealtime();
     } else if (int32_t(millis() - realtimeTimeout) > 0) {
       if (realtimeFadeDir != RealtimeFadeDir::Out) {
-        if (!realtimeOverride && !useMainSegmentOnly && transitionDelay > 0) {
+        if (!realtimeOverride && !useMainSegmentOnly && realtimeFadeTime() > 0) {
           const uint16_t startBri16 = (realtimeFadeDir == RealtimeFadeDir::In)
             ? realtimeFadeCurrBri16
             : realtimeTargetBri16();
@@ -709,8 +722,8 @@ void handleNotifications()
       if (realtimeFadeDir == RealtimeFadeDir::Out) {
         const uint32_t elapsed = millis() - realtimeFadeStart;
         if (elapsed >= realtimeFadeDur) {
-          const bool fadeInTarget = (bri > 0 && transitionDelay > 0);
-          exitRealtime();
+          const bool fadeInTarget = (bri > 0 && strip.getTransition() > 0); // handleTransitions() needs a duration
+          exitRealtime(fadeInTarget);
           if (fadeInTarget) {
             briOld16 = 0;
             briT16 = 0;

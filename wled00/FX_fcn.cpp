@@ -2042,6 +2042,7 @@ void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, u
   const uint8_t b8 = (uint8_t)std::min<uint32_t>((bQ8 + 128U) >> 8, 255U);
   const uint8_t w8 = (uint8_t)std::min<uint32_t>((wQ8 + 128U) >> 8, 255U);
   setRealtimePixelColor(i, RGBW32(r8, g8, b8, w8));
+#ifndef WLED_DISABLE_GLOBAL_PIXELBUFFER // show() has no use for the 16-bit copy without a frame buffer
   if (useMainSegmentOnly) return;
   const uint16_t totalLen = getLengthTotal();
   if (i >= totalLen) return;
@@ -2058,9 +2059,16 @@ void WS2812FX::setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, u
     _realtimeRgb16[base + 2U] = bQ8;
     _realtimeRgb16[base + 3U] = wQ8;
   }
+#endif
 }
 
 void WS2812FX::clearRealtimeRgb16() {
+  if (!_realtimeRgb16 && !_realtimeRgb16Len) return;
+#ifdef ARDUINO_ARCH_ESP32
+  // E1.31 and Art-Net packets arrive in another task than show(). Try again with the next packet when that is reading.
+  RealtimeBufferGuard rtGuard;
+  if (!rtGuard.locked) return;
+#endif
   _realtimeRgb16Len = 0;
   if (_realtimeRgb16) {
     p_free(_realtimeRgb16);

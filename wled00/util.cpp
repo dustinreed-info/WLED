@@ -189,19 +189,6 @@ size_t printEscapedString(Print& out, const char* str) {
   return n;
 }
 
-// prints the contents of a double-quoted JS/JSON string literal: escapes quote, backslash, '<' (no "</script>") and control characters
-size_t printEscapedString(Print& out, const char* str) {
-  if (!str) return 0;
-  size_t n = 0;
-  for (const char *p = str; *p; p++) {
-    char c = *p;
-    if (c == '"' || c == '\\') { n += out.write('\\'); n += out.write(c); }
-    else if ((unsigned char)c < 0x20 || c == '<') n += out.printf_P(PSTR("\\u%04x"), (unsigned char)c);
-    else n += out.write(c);
-  }
-  return n;
-}
-
 size_t printSetFormValue(Print& settingsScript, const char* key, const char* val) {
   size_t n = settingsScript.printf_P("d.Sf.%s.value=\"", key);
   n += printEscapedString(settingsScript, val);

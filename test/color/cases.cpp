@@ -355,7 +355,7 @@ int main() {
     uint8_t pixels[]{255,255,255,255,255, 2,1,3,5,4, 7,6,8,10,9};
     output._numPixels = 3;
     output._pixelData = pixels;
-    output._encoder._pixelFormat = 5;
+    output._encoder._pixelFormat = output._encoder._bytesPerPixel = 5;
     output._encoder._idxW = 4;
     output._encoder._idxCW = 3;
     CHECK(output.sumWhiteChannels(1, 2, 5, sum));
@@ -365,7 +365,7 @@ int main() {
     CHECK(!output.sumWhiteChannels(1, 1, 4, sum));
     output._encoder._pixelFormat = 0x45; // custom mapping
     CHECK(!output.sumWhiteChannels(0, 3, 5, sum));
-    output._encoder._pixelFormat = 4;
+    output._encoder._pixelFormat = output._encoder._bytesPerPixel = 4;
     output._encoder._idxW = 3;
     output._encoder._invertMask = 1;
     CHECK(!output.sumWhiteChannels(0, 3, 4, sum));

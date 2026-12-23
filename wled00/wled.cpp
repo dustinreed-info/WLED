@@ -239,14 +239,22 @@ void WLED::loop()
   //LED settings have been saved, re-init busses
   //This code block causes severe FPS drop on ESP32 with the original "if (busConfigs[0] != nullptr)" conditional. Investigate!
   if (doInitBusses) {
+#ifdef ARDUINO_ARCH_ESP32
+    // Realtime packets are written in another task. Keep them out until the pixel buffer fits the new number of LEDs.
+    RealtimeBufferGuard rtGuard(200);
+    if (rtGuard.locked) {
+#endif
     doInitBusses = false;
     DEBUG_PRINTLN("Re-init busses.");
     bool aligned = strip.checkSegmentAlignment(); //see if old segments match old bus(ses)
     strip.finalizeInit(); // will create buses and also load default ledmap if present
     if (aligned) strip.makeAutoSegments();
     else strip.fixInvalidSegments();
-    BusManager::setBrightness16(scaledBri16(bri<<8)); // fix re-initialised bus' brightness #4005 and #4824
+    BusManager::setBrightness16(scaledBri16(realtimeMode ? strip.getBrightness16() : bri<<8)); // fix re-initialised bus' brightness #4005 and #4824
     configNeedsWrite = true;
+#ifdef ARDUINO_ARCH_ESP32
+    }
+#endif
   }
   if (loadLedmap >= 0) {
     strip.deserializeMap(loadLedmap);

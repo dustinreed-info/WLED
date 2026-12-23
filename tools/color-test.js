@@ -81,7 +81,8 @@ it('color accuracy, Q8.8 gamma/WB, SK6812 auto-white, dithering, and ABL roundin
   source += `
 #include "strip_monitor.h"
 struct TestColorEncoder {
-  uint8_t _pixelFormat = 4, _invertMask = 0;
+  uint8_t _pixelFormat = 4, _bytesPerPixel = 4;
+  uint32_t _invertMask = 0;
   uint8_t _idxR = 1, _idxG = 0, _idxB = 2, _idxW = 3, _idxCW = 4;
   ${scale8}
   ${extract(pixelBusH, 'bool    hasInvertedChannels(')}

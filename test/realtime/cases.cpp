@@ -875,8 +875,11 @@ int main() {
     fakeTime=400; checkRealtimeMaintenance();
     fakeTime=2601; checkRealtimeMaintenance();
     CHECK(realtimeFadeDir==RealtimeFadeDir::Out && realtimeFadeDur==400);
+    // The last picture is still in the buffer. It must not light up between the fade to black and the fade in.
+    strip.brightestShow=0; const unsigned shows=strip.shows;
     fakeTime=3001; checkRealtimeMaintenance();
     CHECK(realtimeMode==REALTIME_MODE_INACTIVE && transitionActive && briT16==0 && briOld16==0);
+    CHECK(strip.shows>shows && strip.brightestShow==0 && strip.lastBri16==0);
   }});
   cases.push_back({"DDP link-health telemetry tracks rx, late sequence drops, and max frame gap", [] {
     fakeTime=100;

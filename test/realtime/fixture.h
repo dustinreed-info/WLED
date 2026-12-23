@@ -177,13 +177,15 @@ struct WS2812FX {
   uint16_t getMappedPixelIndex(uint16_t index) const;
   uint16_t lastBri16=0;
   void setBrightness(uint8_t b, bool) { lastBri16=uint16_t(b)<<8; }
-  void setBrightness16(uint16_t b) { lastBri16=b; }
+  void setBrightness16(uint16_t b, bool=false) { lastBri16=b; }
+  uint16_t getTransition() const { return transitionDelay; }
   void trigger() {}
   void setRealtimePixelColor(unsigned i, uint32_t c);
   void setRealtimePixelColorQ8(unsigned i, uint16_t rQ8, uint16_t gQ8, uint16_t bQ8, uint16_t wQ8 = 0);
   void clearRealtimeRgb16();
   bool hasRealtimeRgb16() const { return _realtimeRgb16 != nullptr; }
-  void show() { if (realtimeMode==REALTIME_MODE_DDP) recordDdpPresentation(); shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
+  uint16_t brightestShow=0;
+  void show() { brightestShow=std::max(brightestShow,lastBri16); if (realtimeMode==REALTIME_MODE_DDP) recordDdpPresentation(); shown=useMainSegmentOnly ? main.colors : colors; shows++; lastShow=fakeTime; }
   uint32_t getLastShow() const { return lastShow; }
   uint32_t getPixelColor(unsigned n) const;
   uint32_t getPixelColorNoMap(unsigned n) const;

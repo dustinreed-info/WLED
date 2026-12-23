@@ -175,13 +175,6 @@ void Bus::autoWhiteCalcQ8(uint16_t &r, uint16_t &g, uint16_t &b, uint16_t &w, ui
   }
 }
 
-// Default implementation for Bus::getChannelLayout() — returns a static default.
-// BusDigital and BusPlaceholder return their stored layout instead.
-const BusChannelLayout& Bus::getChannelLayout() const {
-  static const BusChannelLayout _defaultLayout;
-  return _defaultLayout;
-}
-
 BusDigital::BusDigital(const BusConfig &bc)
 : Bus(bc.type, bc.start, bc.autoWhite, bc.count, bc.reversed, (bc.refreshReq || bc.type == TYPE_TM1814 || bc.type == TYPE_TM1815))
 , _skip(bc.skipAmount) //sacrificial pixels
@@ -234,11 +227,13 @@ BusDigital::BusDigital(const BusConfig &bc)
   };
 
   bool colorOrderMapApplies = true;
+  // What is sent on the wire. create() scales its timing, so it must stay apart from the saved _properties.
+  WLEDpixelBus::BusProperties wireProperties;
   if (!is2Pin(bc.type)) {
     _protocolType = bc.type; // parallel drivers share the first bus's timing, not its complete wire protocol
     if (!_properties.custom && _properties.numChannels == 0)
       resolveChannelLayout(_properties, _protocolType, bc.colorOrder);
-    WLEDpixelBus::BusProperties wireProperties = makeWireProperties(_properties, _protocolType);
+    wireProperties = makeWireProperties(_properties, _protocolType);
     if (wireProperties.numChannels == 0 || wireProperties.numChannels > WLEDpixelBus::MAX_CUSTOM_CHANNELS) {
       cleanup();
       return;
@@ -277,11 +272,11 @@ BusDigital::BusDigital(const BusConfig &bc)
     _isSoftwareDimmed = (!is16bit() && _type != TYPE_TM1814 && _type != TYPE_TM1815 && _type != TYPE_APA102);
     const uint32_t totalPix = (uint32_t)lenToCreate + _skip;
     if (!is2Pin(bc.type)) {
-      const uint32_t bitsPerPix = (uint32_t)_busProperties.numChannels * (_busProperties.is16bit ? 16U : 8U);
+      const uint32_t bitsPerPix = (uint32_t)wireProperties.numChannels * (wireProperties.is16bit ? 16U : 8U);
       const uint32_t bitPeriodNs = isParHw()
-        ? _busProperties.timing.bitPeriod()
-        : ((uint32_t)_busProperties.timing.t0h_ns + _busProperties.timing.t0l_ns);
-      _frameTimeUs = (uint32_t)(((uint64_t)totalPix * bitsPerPix * bitPeriodNs) / 1000ULL + _busProperties.timing.reset_us);
+        ? wireProperties.timing.bitPeriod()
+        : ((uint32_t)wireProperties.timing.t0h_ns + wireProperties.timing.t0l_ns);
+      _frameTimeUs = (uint32_t)(((uint64_t)totalPix * bitsPerPix * bitPeriodNs) / 1000ULL + wireProperties.timing.reset_us);
     } else {
       _frameTimeUs = (uint32_t)(((uint64_t)totalPix * 24U * 1000ULL) / std::max<uint16_t>(_frequencykHz, 1U));
     }

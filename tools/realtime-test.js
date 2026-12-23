@@ -58,11 +58,12 @@ it('realtime DDP and serial Ambilight packet regressions', t => {
   source += extract(fx, 'void WS2812FX::setRealtimePixelColorQ8(') + '\n';
   source += extract(fx, 'void WS2812FX::clearRealtimeRgb16(') + '\n';
   source += extract(fx, 'uint32_t WS2812FX::getRealtimePixelColor(') + '\n';
-  source += udp.split('\n').filter(line => /^(?:#define MAX_REALTIME_FADE_|enum class RealtimeFadeDir|static (?:RealtimeFadeDir|uint(?:32|16)_t) (?:realtimeFade|lastRealtimePacketShowMs))/.test(line)).join('\n') + '\n';
-  source += extract(udp, 'static void parseNotifyPacket(') + '\n';
+  source += udp.split('\n').filter(line => /^(?:#define (?:MAX_REALTIME_FADE_|UDP_SEG_SIZE|SEG_OFFSET)|enum class RealtimeFadeDir|static (?:RealtimeFadeDir|uint(?:32|16)_t) (?:realtimeFade|lastRealtimePacketShowMs))/.test(line)).join('\n') + '\n';
+  source += extract(udp, 'static bool parseNotifyPacket(') + '\n';
+  source += extract(udp, 'static inline uint16_t realtimeFadeTime(') + '\n';
   source += extract(udp, 'static inline uint16_t realtimeTargetBri16(') + '\n';
   source += extract(udp, 'void realtimeLock(') + '\n';
-  source += 'void clearDdpPending();\n';
+  source += 'void clearDdpPending();\nvoid exitRealtime(bool fadeInFollows = false);\n';
   source += extract(udp, 'void exitRealtime(') + '\n';
   const maintenanceStart = udp.indexOf('  // Advance smooth wake-in ramp', udp.indexOf('void handleNotifications('));
   const maintenanceEnd = udp.indexOf('  //receive UDP notifications', maintenanceStart);

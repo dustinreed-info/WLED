@@ -52,9 +52,9 @@ it('partial configuration updates preserve omitted settings', t => {
   source += 'void readLedConfig(JsonObject doc) { JsonObject hw=doc["hw"];\n' +
     section(cfg, '  JsonObject hw_led = hw["led"];', '  #ifndef WLED_DISABLE_2D') + '\n}\n';
   source += 'void readLighting(JsonObject doc) {\n' +
-    section(cfg, '  JsonObject light = doc[F("light")];', '  JsonObject light_tr =') + '\n}\n';
+    section(cfg, '  JsonObject light = doc["light"];', '  JsonObject light_tr =') + '\n}\n';
   source += 'void readRemotes(JsonObject doc) { JsonObject nw=doc["nw"];\n' +
-    section(cfg, '  CJSON(enableESPNow, nw[F("espnow")]);', '#endif') + '\n}\n';
+    section(cfg, '  CJSON(enableESPNow, nw["espnow"]);', '#endif') + '\n}\n';
   source += fs.readFileSync(path.join(__dirname, '../test/config/cases.cpp'), 'utf8');
   for (const [name, marker] of [['gammaCorrectVal', 'DEFAULT_GAMMA'], ['gammaCorrectCol', 'DEFAULT_COLOR_GAMMA'], ['gammaCorrectBri', 'DEFAULT_BRIGHTNESS_GAMMA']]) {
     const match = wled.match(new RegExp('WLED_GLOBAL (?:float|bool) ' + name + '\\s+_INIT\\(([^)]+)\\)'));
