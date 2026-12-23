@@ -225,11 +225,11 @@ bool initEthernet()
     return false;
   }
   if (ethernetType >= WLED_NUM_ETH_TYPES) {
-    DEBUG_PRINTF_P(PSTR("initE: Ignoring attempt for invalid ethernetType (%d)\n"), ethernetType);
+    DEBUG_PRINTF_P("initE: Ignoring attempt for invalid ethernetType (%d)\n", ethernetType);
     return false;
   }
 
-  DEBUG_PRINTF_P(PSTR("initE: Attempting ETH config: %d\n"), ethernetType);
+  DEBUG_PRINTF_P("initE: Attempting ETH config: %d\n", ethernetType);
 
   // Ethernet initialization should only succeed once -- else reboot required
   ethernet_settings es = ethernetBoards[ethernetType];
@@ -260,35 +260,16 @@ bool initEthernet()
     pinsToAllocate[9].pin = 17;
     pinsToAllocate[9].isOutput = true;
   } else {
-    DEBUG_PRINTF_P(PSTR("initE: Failing due to invalid eth_clk_mode (%d)\n"), es.eth_clk_mode);
+    DEBUG_PRINTF_P("initE: Failing due to invalid eth_clk_mode (%d)\n", es.eth_clk_mode);
     return false;
   }
 
   if (!PinManager::allocateMultiplePins(pinsToAllocate, 10, PinOwner::Ethernet)) {
-    DEBUG_PRINTLN(F("initE: Failed to allocate ethernet pins"));
+    DEBUG_PRINTLN("initE: Failed to allocate ethernet pins");
     return false;
   }
 
-  /*
-  For LAN8720 the most correct way is to perform clean reset each time before init
-  applying LOW to power or nRST pin for at least 100 us (please refer to datasheet, page 59)
-  ESP_IDF > V4 implements it (150 us, lan87xx_reset_hw(esp_eth_phy_t *phy) function in 
-  /components/esp_eth/src/esp_eth_phy_lan87xx.c, line 280)
-  but ESP_IDF < V4 does not. Lets do it:
-  [not always needed, might be relevant in some EMI situations at startup and for hot resets]
-  */
-  #if ESP_IDF_VERSION_MAJOR==3
-  if(es.eth_power>0 && es.eth_type==ETH_PHY_LAN8720) {
-    pinMode(es.eth_power, OUTPUT);
-    digitalWrite(es.eth_power, 0);
-    delayMicroseconds(150);
-    digitalWrite(es.eth_power, 1);
-    delayMicroseconds(10);
-  }
-  #endif
-
-#if defined(ESP_IDF_VERSION) && (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0))
-  if (!ETH.begin(    // parameter order in V5 has changed
+  if (!ETH.begin(
                 (eth_phy_type_t)   es.eth_type,
                 (int32_t) es.eth_address,
                 (int)     es.eth_mdc,
@@ -296,17 +277,7 @@ bool initEthernet()
                 (int)     es.eth_power,
                 (eth_clock_mode_t) es.eth_clk_mode
                 )) {
-#else
-  if (!ETH.begin(
-                (uint8_t) es.eth_address,
-                (int)     es.eth_power,
-                (int)     es.eth_mdc,
-                (int)     es.eth_mdio,
-                (eth_phy_type_t)   es.eth_type,
-                (eth_clock_mode_t) es.eth_clk_mode
-                )) {
-#endif
-    DEBUG_PRINTLN(F("initE: ETH.begin() failed"));
+    DEBUG_PRINTLN("initE: ETH.begin() failed");
     // de-allocate the allocated pins
     for (managed_pin_type mpt : pinsToAllocate) {
       PinManager::deallocatePin(mpt.pin, PinOwner::Ethernet);
@@ -322,7 +293,7 @@ bool initEthernet()
   }
 
   successfullyConfiguredEthernet = true;
-  DEBUG_PRINTLN(F("initE: *** Ethernet successfully configured! ***"));
+  DEBUG_PRINTLN("initE: *** Ethernet successfully configured! ***");
   return true;
 }
 #endif
@@ -350,7 +321,7 @@ int getSignalQuality(int rssi)
 
 
 void fillMAC2Str(char *str, const uint8_t *mac) {
-  sprintf_P(str, PSTR("%02x%02x%02x%02x%02x%02x"), MAC2STR(mac));
+  formatHexBytes(mac, 6, str);
   byte nul = 0;
   for (int i = 0; i < 6; i++) nul |= *mac++;  // do we have 0
   if (!nul) str[0] = '\0';                    // empty string
@@ -368,21 +339,21 @@ void fillStr2MAC(uint8_t *mac, const char *str) {
 // returns configured WiFi ID with the strongest signal (or default if no configured networks available)
 int findWiFi(bool doScan) {
   if (multiWiFi.size() <= 1) {
-    DEBUG_PRINTF_P(PSTR("WiFi: Default SSID (%s) used.\n"), multiWiFi[0].clientSSID);
+    DEBUG_PRINTF_P("WiFi: Default SSID (%s) used.\n", multiWiFi[0].clientSSID);
     return 0;
   }
 
   int status = WiFi.scanComplete(); // complete scan may take as much as several seconds (usually <6s with not very crowded air)
 
   if (doScan || status == WIFI_SCAN_FAILED) {
-    DEBUG_PRINTF_P(PSTR("WiFi: Scan started. @ %lus\n"), millis()/1000);
+    DEBUG_PRINTF_P("WiFi: Scan started. @ %lus\n", millis()/1000);
     WiFi.scanNetworks(true);  // start scanning in asynchronous mode (will delete old scan)
   } else if (status >= 0) {   // status contains number of found networks (including duplicate SSIDs with different BSSID)
-    DEBUG_PRINTF_P(PSTR("WiFi: Found %d SSIDs. @ %lus\n"), status, millis()/1000);
+    DEBUG_PRINTF_P("WiFi: Found %d SSIDs. @ %lus\n", status, millis()/1000);
     int rssi = -9999;
     size_t selected = (static_cast<size_t>(selectedWiFi) < multiWiFi.size()) ? static_cast<size_t>(selectedWiFi) : 0; // ensure valid starting index
     for (int o = 0; o < status; o++) {
-      DEBUG_PRINTF_P(PSTR(" SSID: %s (BSSID: %s) RSSI: %ddB\n"), WiFi.SSID(o).c_str(), WiFi.BSSIDstr(o).c_str(), WiFi.RSSI(o));
+      DEBUG_PRINTF_P(" SSID: %s (BSSID: %s) RSSI: %ddB\n", WiFi.SSID(o).c_str(), WiFi.BSSIDstr(o).c_str(), WiFi.RSSI(o));
       for (unsigned n = 0; n < multiWiFi.size(); n++)
         if (!strcmp(WiFi.SSID(o).c_str(), multiWiFi[n].clientSSID)) {
           bool foundBSSID = memcmp(multiWiFi[n].bssid, WiFi.BSSID(o), 6) == 0;
@@ -394,7 +365,7 @@ int findWiFi(bool doScan) {
           break;
         }
     }
-    DEBUG_PRINTF_P(PSTR("WiFi: Selected SSID: %s RSSI: %ddB\n"), multiWiFi[selected].clientSSID, rssi);
+    DEBUG_PRINTF_P("WiFi: Selected SSID: %s RSSI: %ddB\n", multiWiFi[selected].clientSSID, rssi);
     return selected;
   }
   //DEBUG_PRINT(F("WiFi scan running."));
@@ -403,7 +374,7 @@ int findWiFi(bool doScan) {
 
 
 bool isWiFiConfigured() {
-  return multiWiFi.size() > 1 || (strlen(multiWiFi[0].clientSSID) >= 1 && strcmp_P(multiWiFi[0].clientSSID, PSTR(DEFAULT_CLIENT_SSID)) != 0);
+  return multiWiFi.size() > 1 || (strlen(multiWiFi[0].clientSSID) >= 1 && strcmp_P(multiWiFi[0].clientSSID, DEFAULT_CLIENT_SSID) != 0);
 }
 
 #if defined(ESP8266)
@@ -412,48 +383,6 @@ bool isWiFiConfigured() {
   #define ARDUINO_EVENT_WIFI_STA_GOT_IP         WIFI_EVENT_STAMODE_GOT_IP
   #define ARDUINO_EVENT_WIFI_STA_CONNECTED      WIFI_EVENT_STAMODE_CONNECTED
   #define ARDUINO_EVENT_WIFI_STA_DISCONNECTED   WIFI_EVENT_STAMODE_DISCONNECTED
-#elif defined(ARDUINO_ARCH_ESP32) && !defined(ESP_ARDUINO_VERSION_MAJOR) //ESP_IDF_VERSION_MAJOR==3
-  // not strictly IDF v3 but Arduino core related
-  #define ARDUINO_EVENT_WIFI_AP_STADISCONNECTED SYSTEM_EVENT_AP_STADISCONNECTED
-  #define ARDUINO_EVENT_WIFI_AP_STACONNECTED    SYSTEM_EVENT_AP_STACONNECTED
-  #define ARDUINO_EVENT_WIFI_STA_GOT_IP         SYSTEM_EVENT_STA_GOT_IP
-  #define ARDUINO_EVENT_WIFI_STA_CONNECTED      SYSTEM_EVENT_STA_CONNECTED
-  #define ARDUINO_EVENT_WIFI_STA_DISCONNECTED   SYSTEM_EVENT_STA_DISCONNECTED
-  #define ARDUINO_EVENT_WIFI_AP_START           SYSTEM_EVENT_AP_START
-  #define ARDUINO_EVENT_WIFI_AP_STOP            SYSTEM_EVENT_AP_STOP
-  #define ARDUINO_EVENT_WIFI_SCAN_DONE          SYSTEM_EVENT_SCAN_DONE
-  #define ARDUINO_EVENT_ETH_START               SYSTEM_EVENT_ETH_START
-  #define ARDUINO_EVENT_ETH_CONNECTED           SYSTEM_EVENT_ETH_CONNECTED
-  #define ARDUINO_EVENT_ETH_DISCONNECTED        SYSTEM_EVENT_ETH_DISCONNECTED
-#endif
-
-#if defined(ARDUINO_ARCH_ESP32) && defined(LWIP_IPV6)
-#include "lwip/raw.h"
-#include "lwip/icmp6.h"
-// This is a terrible workaround for a terrible bug: on ESP32 platforms, unsolicited IPv6 router
-// advertisements will cause LwIP to overwrite the IPv4 DNS servers with the IPv6 DNS servers
-// mentioned in the RA packet.  As a workaround, we just blackhole those packets using the raw
-// callback, since we don't yet support IPv6.
-//
-// This may have been improved in IDF v5 -- Espressif has added a feature to store DNS servers
-// on a per interface basis in their LwIP fork.
-//
-// References:
-// https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-guides/lwip.html (see the "Note" block under "Adapted APIs" -- though it very much undersells the problem.)
-// https://github.com/espressif/arduino-esp32/discussions/9988 - links to older discussions
-static u8_t blockRouterAdvertisements(void* arg, struct raw_pcb* pcb, struct pbuf* p, const ip_addr_t* addr) {
-  // ICMPv6 type is the first byte of the payload, so we skip the header
-  if (p->len > 0 && (pbuf_get_at(p, sizeof(struct ip6_hdr)) == ICMP6_TYPE_RA)) {
-    pbuf_free(p);
-    return 1; // claim the packet — lwIP will not pass it further
-  }
-  return 0; // not consumed, pass it on
-}
-
-void installIPv6RABlocker() {
-  struct raw_pcb* ra_blocker = raw_new_ip_type(IPADDR_TYPE_V6, IP6_NEXTH_ICMP6);
-  raw_recv(ra_blocker, blockRouterAdvertisements, NULL);
-}
 #endif
 
 // Runtime state private to this file - previously WLED_GLOBAL, a leftover from
@@ -468,24 +397,24 @@ void WiFiEvent(WiFiEvent_t event)
       // AP client disconnected
       if (apClients > 0) apClients--;
       if (apClients == 0 && isWiFiConfigured()) forceReconnect = true; // no clients reconnect WiFi if available
-      DEBUG_PRINTF_P(PSTR("WiFi-E: AP Client Disconnected (%d) @ %lus.\n"), (int)apClients, millis()/1000);
+      DEBUG_PRINTF_P("WiFi-E: AP Client Disconnected (%d) @ %lus.\n", (int)apClients, millis()/1000);
       break;
     case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
       // AP client connected
       apClients++;
-      DEBUG_PRINTF_P(PSTR("WiFi-E: AP Client Connected (%d) @ %lus.\n"), (int)apClients, millis()/1000);
+      DEBUG_PRINTF_P("WiFi-E: AP Client Connected (%d) @ %lus.\n", (int)apClients, millis()/1000);
       break;
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
-      DEBUG_PRINT(F("WiFi-E: IP address: ")); DEBUG_PRINTLN(WLEDNetwork.localIP());
+      DEBUG_PRINT("WiFi-E: IP address: "); DEBUG_PRINTLN(WLEDNetwork.localIP());
       break;
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
       // followed by IDLE and SCAN_DONE
-      DEBUG_PRINTF_P(PSTR("WiFi-E: Connected! @ %lus\n"), millis()/1000);
+      DEBUG_PRINTF_P("WiFi-E: Connected! @ %lus\n", millis()/1000);
       wasConnected = true;
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       if (wasConnected && interfacesInited) {
-        DEBUG_PRINTF_P(PSTR("WiFi-E: Disconnected! @ %lus\n"), millis()/1000);
+        DEBUG_PRINTF_P("WiFi-E: Disconnected! @ %lus\n", millis()/1000);
         if (interfacesInited && multiWiFi.size() > 1 && WiFi.scanComplete() >= 0) {
           findWiFi(true); // reinit WiFi scan
           forceReconnect = true;
@@ -495,41 +424,41 @@ void WiFiEvent(WiFiEvent_t event)
       break;
   #ifdef ARDUINO_ARCH_ESP32
     case ARDUINO_EVENT_WIFI_READY:
-      DEBUG_PRINTLN(F("WiFi-E: driver ready."));
+      DEBUG_PRINTLN("WiFi-E: driver ready.");
       break;
     case ARDUINO_EVENT_WIFI_SCAN_DONE:
       // also triggered when connected to selected SSID
-      DEBUG_PRINTLN(F("WiFi-E: SSID scan completed."));
+      DEBUG_PRINTLN("WiFi-E: SSID scan completed.");
       break;
     case ARDUINO_EVENT_WIFI_STA_START:
-      DEBUG_PRINTLN(F("WiFi-E: STA Started"));
+      DEBUG_PRINTLN("WiFi-E: STA Started");
       break;
     case ARDUINO_EVENT_WIFI_STA_STOP:
-      DEBUG_PRINTLN(F("WiFi-E: STA Stopped"));
+      DEBUG_PRINTLN("WiFi-E: STA Stopped");
       break;
     case ARDUINO_EVENT_WIFI_STA_AUTHMODE_CHANGE:
-      DEBUG_PRINTLN(F("WiFi-E: STA authentication mode change."));
+      DEBUG_PRINTLN("WiFi-E: STA authentication mode change.");
       break;
     case ARDUINO_EVENT_WIFI_STA_LOST_IP:
-      DEBUG_PRINTLN(F("WiFi-E: IP address lost."));
+      DEBUG_PRINTLN("WiFi-E: IP address lost.");
       break;
 
     case ARDUINO_EVENT_WIFI_AP_START:
-      DEBUG_PRINTLN(F("WiFi-E: AP Started"));
+      DEBUG_PRINTLN("WiFi-E: AP Started");
       break;
     case ARDUINO_EVENT_WIFI_AP_STOP:
-      DEBUG_PRINTLN(F("WiFi-E: AP Stopped"));
+      DEBUG_PRINTLN("WiFi-E: AP Stopped");
       break;
     #if defined(WLED_USE_ETHERNET)
     case ARDUINO_EVENT_ETH_START: { // occurs before physical link connection and before ETH_CONNECTED
-      DEBUG_PRINTLN(F("ETH-E: Started"));
+      DEBUG_PRINTLN("ETH-E: Started");
       char ethHostname[64] = {'\0'};
       getWLEDhostname(ethHostname, sizeof(ethHostname), true);
       ETH.setHostname(ethHostname); // hostname must be set _before_ ETH connects (fixes #5831)
     } break;
     case ARDUINO_EVENT_ETH_CONNECTED:
       {
-      DEBUG_PRINTLN(F("ETH-E: Connected"));
+      DEBUG_PRINTLN("ETH-E: Connected");
       if (!apActive) {
         WiFi.disconnect(true); // disable WiFi entirely
       }
@@ -540,7 +469,7 @@ void WiFiEvent(WiFiEvent_t event)
       break;
       }
     case ARDUINO_EVENT_ETH_DISCONNECTED:
-      DEBUG_PRINTLN(F("ETH-E: Disconnected"));
+      DEBUG_PRINTLN("ETH-E: Disconnected");
       // This doesn't really affect ethernet per se,
       // as it's only configured once.  Rather, it
       // may be necessary to reconnect the WiFi when
@@ -552,11 +481,12 @@ void WiFiEvent(WiFiEvent_t event)
     #endif
   #endif
     default:
-      DEBUG_PRINTF_P(PSTR("WiFi-E: Event %d\n"), (int)event);
+      DEBUG_PRINTF_P("WiFi-E: Event %d\n", (int)event);
       break;
   }
 }
 
+// AI: below section was generated by an AI
 #include "lwip/opt.h"
 #if !NO_SYS
 #include "lwip/tcpip.h"
@@ -684,3 +614,4 @@ bool isLocalClient(const IPAddress& srcIP, const IPAddress& destIP, bool allowPr
 
   return matched;
 }
+// AI: end

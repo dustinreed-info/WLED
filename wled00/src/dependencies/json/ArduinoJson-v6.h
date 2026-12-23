@@ -4551,7 +4551,7 @@ struct FloatTraits<T, 8 /*64bits*/> {
   static const size_t binaryPowersOfTen = 9;
   template <typename TExponent>
   static T make_float(T m, TExponent e) {
-    // backport of ArduinoJson ff2db17 (issue #2220): bounds-check the
+    // AI: backport of ArduinoJson ff2db17 (issue #2220): bounds-check the
     // power-of-ten table index to prevent a buffer overrun
     if (e > 0) {
       for (uint8_t index = 0; e != 0; index++) {
@@ -4654,7 +4654,7 @@ struct FloatTraits<T, 4 /*32bits*/> {
   static const size_t binaryPowersOfTen = 6;
   template <typename TExponent>
   static T make_float(T m, TExponent e) {
-    // backport of ArduinoJson ff2db17 (issue #2220): bounds-check the
+    // AI: backport of ArduinoJson ff2db17 (issue #2220): bounds-check the
     // power-of-ten table index to prevent a buffer overrun
     if (e > 0) {
       for (uint8_t index = 0; e != 0; index++) {
